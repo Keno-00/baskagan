@@ -509,10 +509,10 @@ fn restore_moved_ids(root: &Path, model: &mut Model, ledger: &Ledger) {
                     .iter()
                     .all(|item| same_evidence(root, item, &sources))
             });
-            if let Some(found) = matches.next() {
-                if matches.next().is_none() {
-                    proposed.push((found.id.clone(), saved.id.clone()));
-                }
+            if let Some(found) = matches.next()
+                && matches.next().is_none()
+            {
+                proposed.push((found.id.clone(), saved.id.clone()));
             }
         }
     }

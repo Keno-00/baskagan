@@ -78,25 +78,29 @@ Level navigation follows the selected branch with damped travel and expanding or
 
 ## Planned work
 
-Discuss a goal in chat even when its details are still unclear. The assistant can save the goal and its open questions as empty dots. These plans appear in both Folder hierarchy and Mental model. They are kept in the project's `.dado/deliberation.json`, separately from source-backed explanations.
+When a goal is still taking shape in chat, the assistant can save that goal and its open questions as planned dots. These entries appear in both Folder hierarchy and Mental model, stored in `.dado/deliberation.json` separately from source-backed explanations.
 
-An empty outline means the work is not implemented. A semicircle inside a separate outline means a file still has unfinished parts. A filled dot means the stated work is implemented. These shapes do not show approval or test results.
+For visual reference, each shape reflects implementation status only:
 
-Select a planned dot to read its goal, open questions, and discussion. Use the comment action to discuss that exact goal. Explore a file to see its unfinished child tasks. An existing source link opens the file; a future path stays a plan until it is created.
+- An empty outline marks work that has not yet been implemented.
+- A semicircle inside an outline marks a file that still has unfinished parts.
+- A filled dot marks work that has already been implemented.
 
-Approval stays in chat and annotations, scoped to the exact information you approved. Missing details stay open. Full access removes tool approval dialogs while keeping this discussion process.
+Selecting a planned dot opens its goal, open questions, and discussion in the side lane, where the comment action scopes feedback to that entry. Expanding a planned file reveals its unfinished child tasks. Once a planned path exists on disk, its link opens the file directly; until then, it remains a planned entry.
+
+Approval records stay in chat and annotations, bound to the exact scope you approved, while unresolved details remain open. In Full access, tool approval dialogs are skipped while this deliberation record stays intact.
 
 ## Folder rules
 
-Crowded folders show their files as one count item. Open that item to search and browse files in the side lane. Files open in the editor, and the graph stays in place. Small folders keep their individual file nodes.
+When a folder becomes crowded, Systems groups its files into a single count item so the graph stays uncluttered. Opening that item lets you search and browse the files in the side lane, where selecting a file opens it in the editor while the graph stays in place. Smaller folders continue to display individual file nodes.
 
-On the first project check, the configured small model prepares `.dadoignore` in the project root. It uses a limited folder survey before the full source scan. Existing rules are kept when you reopen the project.
+During the first project check, the configured small model surveys the folder layout and generates `.dadoignore` at the project root before the full source scan runs. On subsequent opens, SDE preserves any existing rules.
 
-The file uses JSON with three levels:
+Each entry in `.dadoignore` uses JSON with one of three levels:
 
-- `ignore`: omit the folder from Systems and project tools.
-- `summary`: show the folder as one item and skip its contents during automatic scans and searches. Open or request that folder directly to inspect it.
-- `include`: scan source files normally, within the app's limits.
+- `ignore`: omits the folder from Systems and project tools.
+- `summary`: collapses the folder into one item and skips its contents during automatic scans and searches, while still allowing direct inspection when opened or requested.
+- `include`: scans source files normally within the app's configured limits.
 
 For example:
 
@@ -111,6 +115,6 @@ For example:
 }
 ```
 
-Paths are exact paths relative to the project root, with `/` between folder names. Rules apply to descendants; a more specific rule takes priority. You can edit the file to change the model's choices. The file does not support wildcard patterns. Secret files and links remain protected.
+Rules apply to descendants using exact project-relative paths separated by `/`, with the most specific path always taking priority. You can edit `.dadoignore` directly to override the model's choices; exact paths only are supported, while secret files and symbolic links remain protected.
 
-A failed scan shows a brief error and stops checking until a rule change or manual retry. Invalid saved rules are reported rather than replaced. If the first model check fails, change the small model, correct or create `.dadoignore`, or retry project understanding from General settings.
+If a scan fails, SDE displays a brief error and pauses further checks until a rule changes or you trigger a manual retry. Invalid saved rules are reported rather than overwritten. When the initial model check fails, switch the small model, repair or create `.dadoignore`, or retry project understanding from General settings.

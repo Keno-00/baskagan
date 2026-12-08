@@ -88,10 +88,10 @@ fn preserve_identity(old: &Model, next: &mut Model) {
         if let Some(id) = mapping.get(&c.id) {
             c.id = id.clone();
         }
-        if let Some(parent) = c.parent.as_mut() {
-            if let Some(id) = mapping.get(parent) {
-                *parent = id.clone();
-            }
+        if let Some(parent) = c.parent.as_mut()
+            && let Some(id) = mapping.get(parent)
+        {
+            *parent = id.clone();
         }
         if let Some(existing) = old.concepts.iter().find(|o| o.id == c.id) {
             c.name = existing.name.clone();
@@ -604,18 +604,19 @@ fn streaming_model(text: &str, old: &Model) -> Option<Draft> {
                 depth += 1;
             }
             b']' | b'}' => {
-                if depth == 3 && b == b'}' {
-                    if let Some(begin) = start.take() {
-                        let raw = &text[begin..=i];
-                        if array == "concepts" {
-                            if let Ok(c) = serde_json::from_str::<Concept>(raw) {
-                                concepts.push(c);
-                            }
-                        } else if array == "connections" {
-                            if let Ok(c) = serde_json::from_str::<Connection>(raw) {
-                                connections.push(c);
-                            }
+                if depth == 3
+                    && b == b'}'
+                    && let Some(begin) = start.take()
+                {
+                    let raw = &text[begin..=i];
+                    if array == "concepts" {
+                        if let Ok(c) = serde_json::from_str::<Concept>(raw) {
+                            concepts.push(c);
                         }
+                    } else if array == "connections"
+                        && let Ok(c) = serde_json::from_str::<Connection>(raw)
+                    {
+                        connections.push(c);
                     }
                 }
                 depth = depth.saturating_sub(1);
@@ -689,6 +690,7 @@ fn streaming_model(text: &str, old: &Model) -> Option<Draft> {
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn generate(
     root: &Path,
     old: &Model,
@@ -736,6 +738,7 @@ async fn generate_with_client(
     )
     .await
 }
+#[allow(clippy::too_many_arguments)]
 async fn generate_with_progress(
     root: &Path,
     old: &Model,
@@ -775,13 +778,13 @@ async fn generate_with_progress(
         "pyproject.toml",
         "src/main.rs",
     ] {
-        if files.contains_key(path) {
-            if let Ok(text) = std::fs::read_to_string(root.join(path)) {
-                orientation.push_str(&format!(
-                    "\n--- {path} ---\n{}",
-                    text.chars().take(12000).collect::<String>()
-                ));
-            }
+        if files.contains_key(path)
+            && let Ok(text) = std::fs::read_to_string(root.join(path))
+        {
+            orientation.push_str(&format!(
+                "\n--- {path} ---\n{}",
+                text.chars().take(12000).collect::<String>()
+            ));
         }
     }
     client.send(json!({"action":"ai-project","root":root,"generation":1}));
@@ -866,25 +869,25 @@ async fn generate_with_progress(
                                     {
                                         continue;
                                     }
-                                    if let Ok(path) = source_path(root, source) {
-                                        if let Ok(contents) = std::fs::read_to_string(path) {
-                                            let total = contents.lines().count();
-                                            let start = source
-                                                .start
-                                                .unwrap_or(1)
-                                                .saturating_sub(30)
-                                                .max(1)
-                                                .min(total.max(1));
-                                            let excerpt = contents
-                                                .lines()
-                                                .enumerate()
-                                                .skip(start - 1)
-                                                .take(100)
-                                                .map(|(i, line)| format!("{}: {line}", i + 1))
-                                                .collect::<Vec<_>>()
-                                                .join("\n");
-                                            correction.push_str(&format!("\nVerified {} ({total} lines; both bounds null for a whole file):\n{}\n",source.path,excerpt.chars().take(10000).collect::<String>()));
-                                        }
+                                    if let Ok(path) = source_path(root, source)
+                                        && let Ok(contents) = std::fs::read_to_string(path)
+                                    {
+                                        let total = contents.lines().count();
+                                        let start = source
+                                            .start
+                                            .unwrap_or(1)
+                                            .saturating_sub(30)
+                                            .max(1)
+                                            .min(total.max(1));
+                                        let excerpt = contents
+                                            .lines()
+                                            .enumerate()
+                                            .skip(start - 1)
+                                            .take(100)
+                                            .map(|(i, line)| format!("{}: {line}", i + 1))
+                                            .collect::<Vec<_>>()
+                                            .join("\n");
+                                        correction.push_str(&format!("\nVerified {} ({total} lines; both bounds null for a whole file):\n{}\n",source.path,excerpt.chars().take(10000).collect::<String>()));
                                     }
                                     if correction.len() > 80000 {
                                         break;
@@ -981,11 +984,9 @@ pub fn ProjectViews(
                     selected.set(id);
                 }
                 Some("hide-related") => related.set(None),
-                Some("preview") => {
-                    // Keep the inspector available while moving from a node to its sources.
-                    if id.is_some() {
-                        preview.set(id);
-                    }
+                // Keep the inspector available while moving from a node to its sources.
+                Some("preview") if id.is_some() => {
+                    preview.set(id);
                 }
                 _ => {}
             }
@@ -1460,7 +1461,7 @@ pub fn ProjectViews(
         vec![]
     };
     let detail = selected()
-        .or_else(|| preview())
+        .or_else(&*preview)
         .and_then(|id| m.concepts.iter().find(|c| c.id == id).cloned());
     use_effect(move || {
         if !ready() {
@@ -1468,7 +1469,7 @@ pub fn ProjectViews(
         }
         let _ = document::eval(&format!(
             "window.dadoScene?.setConceptGraph({},{},{},{},{},{});window.dadoScene?.setMode({});window.dadoScene?.showConceptRelations({},{});window.dadoSidebar?.focusContext({});",
-            json!(draft().map(|d| d.model).unwrap_or_else(|| effective())),
+            json!(draft().map(|d| d.model).unwrap_or_else(&*effective)),
             json!(focus()),
             json!(view()),
             json!(overview()),

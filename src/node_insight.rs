@@ -331,10 +331,10 @@ fn validate(root: &Path, target: &Target, explanation: Explanation) -> Result<En
             }],
             ..Default::default()
         };
-        if let Err(error) = project_model::validate(root, &mut m) {
-            if !source_errors.contains(&error) {
-                source_errors.push(error);
-            }
+        if let Err(error) = project_model::validate(root, &mut m)
+            && !source_errors.contains(&error)
+        {
+            source_errors.push(error);
         }
     }
     if !source_errors.is_empty() {

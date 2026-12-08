@@ -29,14 +29,14 @@ pub fn PlanDetails(root: PathBuf, ready: Signal<bool>, view: Signal<String>) -> 
     });
     let publish_root = root.clone();
     use_effect(move || {
-        if ready() {
-            if let Ok(plan) = plans() {
-                let _ = document::eval(&format!(
-                    "window.dadoScene?.setPlans({},{});",
-                    json!(publish_root),
-                    json!(plan)
-                ));
-            }
+        if ready()
+            && let Ok(plan) = plans()
+        {
+            let _ = document::eval(&format!(
+                "window.dadoScene?.setPlans({},{});",
+                json!(publish_root),
+                json!(plan)
+            ));
         }
     });
     let _ = view();

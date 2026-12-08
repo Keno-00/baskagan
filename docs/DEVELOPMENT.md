@@ -57,17 +57,17 @@ The full Playwright suite checks browser interactions and the native Windows/Web
 
 ### Optional folder checks
 
-The large-folder desktop check and the 6,001-file stress check are optional. They are outside the regular test suite. Run them when changing folder rules or scan limits:
+When modifying folder rules or scan limits, run the optional large-folder desktop check and 6,001-file stress check outside the regular test suite:
 
     npm run test:folder-rules
     cargo test --locked large_summary_folder_does_not_fill_inventory_or_scene -- --ignored
 
-The background folder-classification protocol check is also optional:
+When verifying the background folder-classification protocol, run its optional check:
 
     cargo test --locked background_classifier_saves_validated_rules_and_reuses_user_file -- --ignored
 
-For the grouped file list and native editor workflow:
+When checking the grouped file list and native editor workflow, run:
 
     npm run test:folder-view
 
-The regular Rust tests keep small checks for rule matching, grouped folders, and file search/paging. Test backend processes hide their consoles on Windows.
+In the regular Rust suite, smaller tests already cover rule matching, grouped folders, and file search or paging. On Windows, test backend processes keep their consoles hidden.

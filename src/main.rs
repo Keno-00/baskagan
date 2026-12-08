@@ -112,10 +112,10 @@ fn App() -> Element {
         selected_file: Signal::new(None),
     });
     use_effect(move || {
-        if let Some(path) = project.read().as_ref() {
-            if let Err(problem) = welcome::remember(path) {
-                error.set(problem);
-            }
+        if let Some(path) = project.read().as_ref()
+            && let Err(problem) = welcome::remember(path)
+        {
+            error.set(problem);
         }
         status.path.set(
             project
