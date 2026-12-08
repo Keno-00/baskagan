@@ -106,6 +106,11 @@ input { width: 100%; border: 0; border-radius: 6px; padding: 13px; background: v
 .graph line.parent-connection { pointer-events: stroke; cursor: pointer; }
 .graph line.parent-connection:hover, .graph line.parent-connection:focus-visible { stroke: var(--ui-accent); outline: none; }
 .node-dot { fill: var(--ui-muted); }
+.node-half {fill:var(--ui-muted);pointer-events:none;}
+[data-implementation="empty"] .node-dot,
+[data-implementation="partial"] .node-dot {fill:none !important;stroke:var(--ui-muted);stroke-width:1.2;}
+.selected-node .node-half,.folder-node:hover .node-half,.folder-node:focus-visible .node-half,.file-node:hover .node-half,.file-node:focus-visible .node-half {fill:var(--ui-accent);}
+.selected-node[data-implementation] .node-dot,.folder-node[data-implementation]:hover .node-dot,.folder-node[data-implementation]:focus-visible .node-dot,.file-node[data-implementation]:hover .node-dot,.file-node[data-implementation]:focus-visible .node-dot {stroke:var(--ui-accent);}
 .hit-area { fill: transparent; }
 .graph text { font-size: 13px; fill: var(--ui-foreground); }
 .folder-node { cursor: pointer; outline: none; }

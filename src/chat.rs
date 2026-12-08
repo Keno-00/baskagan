@@ -146,6 +146,35 @@ pub fn ChatPanel(root: Option<PathBuf>) -> Element {
                             *project_generation.peek()
                         ));
                     }
+                    "graph-apply" | "graph-undo" => {
+                        let result = (|| {
+                            let root = request
+                                .root
+                                .as_ref()
+                                .filter(|path| Some(*path) == current_root.peek().as_ref())
+                                .ok_or("Project is not open.")?;
+                            let proposal =
+                                serde_json::from_value(request.state.unwrap_or_default())
+                                    .map_err(|e| e.to_string())?;
+                            if request.action == "graph-apply" {
+                                let base = crate::project_model::read_model(root)?;
+                                crate::graph_corrections::apply(root, &base, &proposal)?;
+                            } else {
+                                crate::graph_corrections::undo_matching(root, &proposal)?;
+                            }
+                            let detail =
+                                json!({"root":root,"viewAction":{"action":"reload_corrections"}});
+                            let _ = document::eval(&format!(
+                                "window.dispatchEvent(new CustomEvent('dado-systems-view',{{detail:{detail}}}));"
+                            ));
+                            Ok::<_, String>(json!(null))
+                        })();
+                        let reply = match result {
+                            Ok(result) => json!({"id":request.id,"result":result}),
+                            Err(error) => json!({"id":request.id,"error":error}),
+                        };
+                        let _ = document::eval(&format!("window.dadoChat?.reply({reply});"));
+                    }
                     "load" | "save" => {
                         let result = if let Some(path) = request.root {
                             if request.action == "load" && current_root().as_ref() == Some(&path) {

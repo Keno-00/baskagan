@@ -4,9 +4,10 @@ const hash=x=>createHash('sha256').update(x).digest('hex');
 (async()=>{
  let savedCache;
  const app=await nativeApp({openPanel:false,setup(project){
+  fs.writeFileSync(path.join(project,'.dadoignore'),JSON.stringify({version:1,rules:[]}));
   const source=(p,start=null,end=null)=>({path:p,kind:p==='.'?'folder':'file',symbol:null,start,end});
   const concepts=[{id:'project',name:'Sample project',description:'Project purpose',parent:null,sources:[source('.')]},{id:'camera',name:'Camera capture',description:'Capture frames',parent:'project',sources:[source('main.rs')]},{id:'output',name:'Display output',description:'Write output',parent:'project',sources:[source('README.md')]},{id:'captureloop',name:'Capture loop',description:'Read each frame',parent:'camera',sources:[source('nested/child.rs')]},{id:'setup',name:'Setup',description:'Startup',parent:'project',sources:[source('nested/child.rs')]}];
-  const inventory={};for(const p of ['README.md','main.rs','nested/child.rs'])inventory[p]=hash(fs.readFileSync(path.join(project,p)));
+  const inventory={};for(const p of ['.dadoignore','README.md','main.rs','nested/child.rs'])inventory[p]=hash(fs.readFileSync(path.join(project,p)));
   const model={version:1,analysis_version:3,inventory,concepts,connections:[{from:'camera',to:'output',kind:'data',description:'Frames feed output',uncertain:false}]};
   fs.mkdirSync(path.join(project,'.dado'));fs.writeFileSync(path.join(project,'.dado/systems.json'),JSON.stringify(model));
   const neighbors=[{id:'captureloop',name:'Capture loop',relationship:'contains',description:'Read each frame',sources:[source('nested/child.rs')]},{id:'output',name:'Display output',relationship:'outgoing data: Frames feed output',description:'Write output',sources:[source('README.md')]},{id:'project',name:'Sample project',relationship:'part of',description:'Project purpose',sources:[source('.')]}];
@@ -27,8 +28,8 @@ const hash=x=>createHash('sha256').update(x).digest('hex');
   const panel=p.getByRole('region',{name:'Node explanation',exact:true});await panel.getByText('Camera capture supplies frames to Display output.',{exact:true}).waitFor();
   assert.ok(Number(await p.locator('[data-concept-anchor="setup"]').getAttribute('opacity'))<.2,'Unrelated nodes fade');
   assert.equal(await p.locator('.systems-stage').getAttribute('data-inspecting'),'true');assert.equal(await p.locator('[data-concept-anchor="captureloop"]').count(),1,'Hold reveals related nodes outside the current level');
-  await p.screenshot({path:'target/hold-relationships.png'});
   await p.mouse.up();await p.waitForTimeout(250);assert.equal(await panel.isVisible(),true,'Explanation remains usable after release');assert.equal(await p.locator('#folder-scene').getAttribute('data-holding'),null);assert.equal(await p.locator('[data-concept-anchor="captureloop"]').count(),0,'Release restores the original graph');assert.equal(await p.locator('[data-concept-anchor="project"]').count(),1,'Release does not navigate');
+  await p.screenshot({path:'target/hold-relationships.png'});
   assert.equal(await p.evaluate(()=>dadoSidebar.context().concept.inspection.description),'Camera capture reads frames and passes them to the connected output responsibility.');
   await panel.getByRole('button',{name:'main.rs L2–2',exact:true}).click();await p.locator('.cm-content').waitFor();assert.ok(await p.locator('.cm-selectionBackground').count());await p.getByRole('button',{name:'Toggle side panel',exact:true}).click();
   await p.getByRole('button',{name:'Annotate explanation',exact:true}).click();await p.getByRole('textbox',{name:'Comment text',exact:true}).fill('Explain the frame handoff');await p.getByRole('button',{name:'Save',exact:true}).click();assert.equal(await p.evaluate(()=>dadoComments.comments[0].conceptId),'model-camera');

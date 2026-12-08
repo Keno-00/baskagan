@@ -99,6 +99,7 @@ impl Snapshot {
         uuid::Uuid::parse_str(project_id).map_err(|_| "Invalid project identity.")?;
         let root = root.canonicalize().map_err(|e| e.to_string())?;
         let context = Context::new(&root, buffers)?;
+        let policy = crate::dadoignore::Policy::load(&root)?;
         let parent = crate::project_store::storage(&root)?.join("workspaces");
         if crate::project_store::linked(&parent) {
             return Err("Workspace storage cannot follow a link.".into());
@@ -150,6 +151,11 @@ impl Snapshot {
                     .ok_or("Unsupported file name.")?
                     .to_string();
                 if excluded(&name) || crate::project_store::linked(&entry.path()) {
+                    continue;
+                }
+                if policy.level(&snapshot.root, &entry.path()) != crate::dadoignore::Level::Include
+                    && !policy.included_below(&snapshot.root, &entry.path())
+                {
                     continue;
                 }
                 let relative = relative.join(name);

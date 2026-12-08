@@ -42,6 +42,7 @@ pub fn Constellation(root: PathBuf) -> Element {
     let mut view = use_signal(|| "folders".to_string());
     let mut revision = use_signal(|| 0u64);
     let mut ready = use_signal(|| false);
+    let mut files_folder = use_signal(|| None::<PathBuf>);
     let mut context = use_signal(|| None::<crate::systems_ui::Context>);
     let mut status = use_context::<Status>();
     let mut workbench = use_context::<Workbench>();
@@ -92,12 +93,14 @@ pub fn Constellation(root: PathBuf) -> Element {
             }
         }
     });
+    let tree_root = root.clone();
     let tree = use_resource(move || {
         let path = folder();
+        let root = tree_root.clone();
         let all = overview();
         let _ = revision();
         async move {
-            tokio::task::spawn_blocking(move || Tree::read(&path, all))
+            tokio::task::spawn_blocking(move || Tree::read_project(&root, &path, all))
                 .await
                 .ok()
         }
@@ -108,8 +111,9 @@ pub fn Constellation(root: PathBuf) -> Element {
         let root = navigation_root.clone();
         spawn(async move {
             let source = format!(
-                "{}\n{}",
+                "{}\n{}\n{}",
                 include_str!("scene_math.js"),
+                include_str!("plan_graph.js"),
                 include_str!("scene.js")
             );
             let mut bridge = document::eval(&source);
@@ -125,7 +129,16 @@ pub fn Constellation(root: PathBuf) -> Element {
                         point: message.point.unwrap_or_default(),
                     })),
                     "hint" => status.hint.set(message.text),
+                    "files" => {
+                        if let Some(path) = message.path.filter(|p| {
+                            p.starts_with(&root) && p.is_dir() && !crate::project_store::linked(p)
+                        }) {
+                            files_folder.set(Some(path));
+                            workbench.selected_file.set(None);
+                        }
+                    }
                     "select" => {
+                        files_folder.set(None);
                         workbench
                             .selected_file
                             .set(if message.directory == Some(false) {
@@ -151,6 +164,7 @@ pub fn Constellation(root: PathBuf) -> Element {
                             .filter(|p| p.starts_with(&root) && p.is_dir() && !p.is_symlink())
                         {
                             folder.set(path);
+                            files_folder.set(None);
                             workbench.selected_file.set(None);
                             overview.set(false);
                             status.hint.set(None);
@@ -193,7 +207,7 @@ pub fn Constellation(root: PathBuf) -> Element {
     });
 
     rsx! {
-        section { class: "constellation", onmounted: start_scene, "data-ready": if tree.read().as_ref().is_some_and(|graph| graph.is_some()) { "true" } else { "false" },
+        section { class: "constellation", onmounted: start_scene, "data-has-file-groups": view()=="folders" && tree.read().as_ref().and_then(|g|g.as_ref()).is_some_and(|g|g.nodes.iter().any(|n|n.file_group.is_some())), "data-ready": if tree.read().as_ref().is_some_and(|graph| graph.is_some()) { "true" } else { "false" },
             crate::systems_ui::SystemsMenu {root:root.clone(),context}
             nav { class: "icon-controls", aria_label: "View controls",
                 // TODO: Restore System diagram after its design is agreed with the user.
@@ -237,7 +251,9 @@ pub fn Constellation(root: PathBuf) -> Element {
                     }
                 }
             }
-            crate::project_model::ProjectViews {root:root.clone(),view,overview,ready}
+            crate::project_model::ProjectViews {root:root.clone(),view,overview,ready,revision}
+            crate::plan_ui::PlanDetails {root:root.clone(),ready,view}
+            crate::file_browser::FileBrowser {root:root.clone(),folder:files_folder,view,revision}
             svg { id: "folder-scene", class: "graph", view_box: "-600 -300 1200 650", tabindex: "0", "aria-label": "Folder structure",
                 defs {
                     marker {id:"workflow-arrow",view_box:"0 0 10 10",ref_x:"9",ref_y:"5",marker_width:"6",marker_height:"6",orient:"auto-start-reverse",path{d:"M0 0L10 5L0 10",fill:"currentColor"}}

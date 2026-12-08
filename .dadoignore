@@ -1,0 +1,45 @@
+{
+  "version": 1,
+  "rules": [
+    {
+      "path": "node_modules",
+      "level": "summary",
+      "reason": "Ignored dependency installation tree; package-lock.json records dependencies."
+    },
+    {
+      "path": "target",
+      "level": "ignore",
+      "reason": "Cargo build output; excluded by .gitignore."
+    },
+    {
+      "path": "assets",
+      "level": "summary",
+      "reason": "Project assets include README imagery; inspect on demand."
+    },
+    {
+      "path": "docs",
+      "level": "summary",
+      "reason": "Authored documentation; represent without recursive scan."
+    },
+    {
+      "path": "tests",
+      "level": "summary",
+      "reason": "Test sources and fixtures; inspect on demand."
+    },
+    {
+      "path": "ui",
+      "level": "summary",
+      "reason": "Checked-in editor and terminal assets; inspect on demand."
+    },
+    {
+      "path": "src",
+      "level": "include",
+      "reason": "Authored application source."
+    },
+    {
+      "path": ".github",
+      "level": "include",
+      "reason": "Workflow and issue-template configuration."
+    }
+  ]
+}

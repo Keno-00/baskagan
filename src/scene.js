@@ -21,6 +21,8 @@
     let velocity = { yaw: 0, panX: 0, panY: 0 };
     function stopCameraMotion() { cameraMotion = false; velocity = { yaw: 0, panX: 0, panY: 0 }; }
     let mode = 'folders', folderGraph = null, conceptGraphs = {}, modeStates = {};
+    let plans={items:[]},planRoot='',rawFolderGraph=null,rawConceptArgs=null,planFocus=null;
+    const planEvent = id => window.dispatchEvent(new CustomEvent('dado-plan-select',{detail:{id:id || null}}));
     const conceptEvent = (action,id) => window.dispatchEvent(new CustomEvent('dado-concept',{detail:{action,id}}));
     const conceptId = path => path?.startsWith('concept:') ? path.slice(8) : null;
     let visits = [], visitIndex = -1, historyTarget = null;
@@ -30,31 +32,63 @@
     let arrival = null;
     let pinTimer=null, pinned=false;
     let holdTimer=null, held=null, neighborhood=new Set(), holdConsumed=false, holdOriginal=null, holdGraph=null;
-    function clearHold(){if(pinTimer!==null)clearTimeout(pinTimer);pinTimer=null;pinned=false;svg.removeAttribute("data-hold-pinned");if(holdOriginal && scene===holdGraph){scene=holdOriginal;scenePaths=new Set(scene.tree.nodes.map(n=>n.path));}holdOriginal=null;holdGraph=null;if(holdTimer!==null)clearTimeout(holdTimer);holdTimer=null;held=null;neighborhood.clear();svg.removeAttribute("data-holding");svg.closest(".systems-stage")?.removeAttribute("data-inspecting");schedule();}
-    function inspectNode(path){
+    function clearHold(){
+        if(pinTimer!==null)clearTimeout(pinTimer);
+        pinTimer=null;pinned=false;svg.removeAttribute("data-hold-pinned");
+        if(holdOriginal){
+            if(scene===holdGraph)scene=holdOriginal;
+            scenePaths=new Set(scene.tree.nodes.map(n=>n.path));
+            for(const node of holdGraph.tree.nodes){
+                if(scenePaths.has(node.path))continue;
+                const item=nodeElements.get(node.path);
+                item?.waveLayer?.remove();item?.pulse?.remove();item?.group.remove();
+                nodeElements.delete(node.path);
+            }
+        }
+        holdOriginal=null;holdGraph=null;
+        if(holdTimer!==null)clearTimeout(holdTimer);
+        holdTimer=null;held=null;neighborhood.clear();
+        svg.removeAttribute("data-holding");svg.closest(".systems-stage")?.removeAttribute("data-inspecting");schedule();
+    }
+    function openFiles(node) {
+        clearHold();
+        window.dispatchEvent(new CustomEvent('dado-node-hold',{detail:{close:true}}));
+        selection = new Set([node.path]);selected=node.path;schedule();
+        send({action:'files',path:node.file_group});
+    }
+    const realSelection = () => [...selection].filter(path => !scene?.tree.nodes.find(n=>n.path===path)?.file_group);
+    function inspectNode(path, agentEvidence=null){
         const node=scene?.tree.nodes.find(n=>n.path===path);if(!node || node.forming)return;
+        if(node.file_group){openFiles(node);return;}
+        if(node.planned){planEvent(node.plan);return;}
         if(node.concept && scene.model){
             const model=scene.model, c=model.concepts.find(c=>c.id===node.concept), related=new Set();
             if(c?.parent)related.add(c.parent);
             for(const n of model.concepts)if(n.parent===node.concept)related.add(n.id);
-            for(const e of model.connections)if(e.from===node.concept||e.to===node.concept)related.add(e.from===node.concept?e.to:e.from);
+            const evidenceEdges=(agentEvidence?.[node.concept] || []).filter(e=>e.related_concept).map(e=>({
+                from:e.incoming?e.related_concept:node.concept,to:e.incoming?node.concept:e.related_concept,
+                kind:e.relation,description:e.confidence,uncertain:e.confidence!=='EXTRACTED'
+            }));
+            const allConnections=[...model.connections,...evidenceEdges];
+            for(const e of allConnections)if(e.from===node.concept||e.to===node.concept)related.add(e.from===node.concept?e.to:e.from);
             const missing=model.concepts.filter(c=>related.has(c.id)&&!scene.tree.nodes.some(n=>n.concept===c.id)&&(scene.verified===null||scene.verified.includes(c.id))).slice(0,128);
-            if(missing.length){
+            if(missing.length || evidenceEdges.length){
                 holdOriginal=scene;const anchor=screen.get(path)||{x:0,y:0};
                 const extra=missing.map((c,i)=>({path:'concept:'+c.id,concept:c.id,label:c.name,directory:model.concepts.some(n=>n.parent===c.id),has_children:model.concepts.some(n=>n.parent===c.id),parent:c.parent===node.concept?scene.tree.nodes.indexOf(node):null,position:node.position,inspectionCamera:{...camera},inspectionPosition:{x:clamp(anchor.x+Math.cos(i*2.399963+Math.PI/2)*(180+Math.floor(i/6)*90),-480,480),y:clamp(anchor.y+Math.sin(i*2.399963+Math.PI/2)*(100+Math.floor(i/6)*75),-220,270),opacity:1}}));
                 const present=new Set([...scene.tree.nodes,...extra].map(n=>n.path));
                 const connections=[...(scene.connections||[])];
-                for(const e of model.connections)if((e.from===node.concept||e.to===node.concept)&&present.has('concept:'+e.from)&&present.has('concept:'+e.to)&&!connections.some(n=>n.from==='concept:'+e.from&&n.to==='concept:'+e.to&&n.kind===e.kind))connections.push({...e,from:'concept:'+e.from,to:'concept:'+e.to});
+                for(const e of allConnections)if((e.from===node.concept||e.to===node.concept)&&present.has('concept:'+e.from)&&present.has('concept:'+e.to)&&!connections.some(n=>n.from==='concept:'+e.from&&n.to==='concept:'+e.to&&n.kind===e.kind))connections.push({...e,from:'concept:'+e.from,to:'concept:'+e.to});
                 if(c?.parent && extra.some(n=>n.concept===c.parent))connections.push({from:path,to:'concept:'+c.parent,kind:'part of',description:'Parent responsibility'});
                 scene={...scene,tree:{...scene.tree,nodes:[...scene.tree.nodes,...extra]},connections};holdGraph=scene;scenePaths=present;
             }
         }
-        held=path;holdConsumed=true;if(node.concept){conceptEvent('select',node.concept);window.dadoSidebar?.selectConcept('model-'+node.concept);}neighborhood=new Set([path]);
+        held=path;holdConsumed=agentEvidence===null;if(node.concept && agentEvidence===null){conceptEvent('select',node.concept);window.dadoSidebar?.selectConcept('model-'+node.concept);}neighborhood=new Set([path]);
         const neighbors=[];
         for(const n of scene.tree.nodes){const parent=n.parent===null?null:scene.tree.nodes[n.parent]?.path;if(n.path===path && parent){neighborhood.add(parent);neighbors.push({path:parent,kind:"parent"});}else if(parent===path){neighborhood.add(n.path);neighbors.push({path:n.path,kind:"child"});}}
         for(const edge of scene.connections||[])if(edge.from===path||edge.to===path){const other=edge.from===path?edge.to:edge.from;neighborhood.add(other);neighbors.push({path:other,kind:edge.kind});}
         svg.setAttribute("data-holding",path);svg.closest(".systems-stage")?.setAttribute("data-inspecting","true");
-        window.dispatchEvent(new CustomEvent("dado-node-hold",{detail:{path,mode,neighbors}}));schedule();
+        if(agentEvidence===null)window.dispatchEvent(new CustomEvent("dado-node-hold",{detail:{path,mode,neighbors}}));
+        schedule();
     }
     let dragging = null, moved = 0, wheel = 0, wheelTime = 0, navigationPending = false, blockedUntil = 0;
     let frame = null, disposed = false, fit = 1, childParents = new Set(), scenePaths = new Set();
@@ -112,15 +146,27 @@
         wheel = 0;
         hint(null);
         if (mode !== 'folders') { conceptEvent('enter',conceptId(path)); return; }
+        const node=scene?.tree.nodes.find(n=>n.path===path);
+        if(node?.planned || (node?.plan && node.has_children)) {
+            planFocus=path;
+            const next=window.DadoPlanGraph.folders(rawFolderGraph,planRoot,plans.items,planFocus);
+            folderGraph={...next,mode:'folders'};setGraph(folderGraph);return;
+        }
+        if(planFocus && rawFolderGraph?.tree.nodes.some(n=>n.path===path)) {
+            planFocus=null;window.dadoScene.setFolderGraph(rawFolderGraph);return;
+        }
         send({ action: 'enter', path });
     }
     function select(path, event = {}) {
+        const group=scene?.tree.nodes.find(n=>n.path===path && n.file_group);
+        if(group){openFiles(group);return;}
         if (scene?.tree.nodes.find(n=>n.path===path)?.forming) return;
         if (event.ctrlKey || event.metaKey) { if (selection.has(path)) selection.delete(path); else selection.add(path); }
         else if (event.shiftKey) selection.add(path);
         else selection = new Set(path ? [path] : []);
         selected = selection.has(path) ? path : [...selection].at(-1) || null;
         const node = scene?.tree.nodes.find(n => n.path === path);
+        planEvent(node?.plan);
         if (mode !== 'folders') { conceptEvent('select',conceptId(selected)); if(selected)window.dadoSidebar?.selectConcept('model-'+conceptId(selected)); schedule(); return; }
         send({ action: 'select', path:selected, directory: scene?.tree.nodes.find(n=>n.path===selected)?.directory ?? false });
         hint(`Selected ${node?.directory ? 'folder' : 'file'}: ${path}`, 1400);
@@ -130,6 +176,7 @@
         const group = el('g', {
             class: node.concept ? 'concept-node folder-node' : node.directory ? 'folder-node' : 'file-node',
             ...(node.concept ? {'data-concept-anchor':node.concept} : {}),
+            ...(node.file_group ? {'data-file-group':node.file_group} : {}),
             role: 'button',
             tabindex: '0',
             'aria-label': node.label,
@@ -137,12 +184,13 @@
         group.append(el('circle', { class: 'hit-area', r: 23 }));
         const dot = el('circle', { class: 'node-dot' });
         group.append(dot);
+        const half=el('path',{class:'node-half'});group.append(half);
         if(node.concept)for(const [kind,x] of [['comment',-36],['idea',12]])group.append(el('rect',{'data-note-kind':kind,x,y:-32,width:24,height:24,fill:'transparent','pointer-events':'none'}));
-        listen(group, 'mouseenter', () => { hovered=node.path;if(node.concept && !scene?.tree.nodes.find(n=>n.path===node.path)?.forming)conceptEvent('preview',node.concept);schedule();hint(node.concept ? `${node.label} · Hold 1s to pin relationships · Alt+Enter to explain · Double-click to explore` : node.directory
+        listen(group, 'mouseenter', () => { hovered=node.path;if(node.concept && !scene?.tree.nodes.find(n=>n.path===node.path)?.forming)conceptEvent('preview',node.concept);schedule();hint(node.file_group ? `${node.label} · Open file list` : node.plan || node.planned ? `${node.label} · Click to discuss planned work${node.has_children?' · Double-click to explore':''}` : node.concept ? `${node.label} · Hold 1s to pin relationships · Alt+Enter to explain · Double-click to explore` : node.directory
             ? `${node.path} · Click to anchor; double-click to enter`
             : `${node.path} · Click to select; double-click to edit`);});
         listen(group, 'mouseleave', () => {hovered=null;if(node.concept)conceptEvent('preview',null);schedule();hint(null);});
-        listen(group, 'focus', () => {hovered=node.path;if(node.concept && !scene?.tree.nodes.find(n=>n.path===node.path)?.forming)conceptEvent('preview',node.concept);schedule();hint(node.concept ? `${node.label} · Space + drag to pan; Enter to explore` : node.directory ? `${node.path} · Space + drag to pan; Shift + drag to lasso; Enter to enter` : node.path);});
+        listen(group, 'focus', () => {hovered=node.path;if(node.concept && !scene?.tree.nodes.find(n=>n.path===node.path)?.forming)conceptEvent('preview',node.concept);schedule();hint(node.file_group ? `${node.label} · Enter to open file list` : node.concept ? `${node.label} · Space + drag to pan; Enter to explore` : node.directory ? `${node.path} · Space + drag to pan; Shift + drag to lasso; Enter to enter` : node.path);});
         listen(group, 'blur', () => {hovered=null;if(node.concept)conceptEvent('preview',null);schedule();hint(null);});
         listen(group, 'click', event => {
             event.stopPropagation();
@@ -151,6 +199,8 @@
             if (moved < 5 && !space) select(node.path, event);
         });
         listen(group, 'dblclick', event => {
+            if(node.file_group){event.stopPropagation();openFiles(node);return;}
+            if(node.plan || node.planned){event.stopPropagation();select(node.path);if(node.has_children)navigate(node.path);else if(!node.planned && !node.concept)send({action:'open_file',path:node.path});return;}
             event.stopPropagation();
             if(pinned && neighborhood.has(node.path)){event.preventDefault();window.dispatchEvent(new CustomEvent("dado-node-hold",{detail:{relationship:node.path}}));return;}
             if(holdConsumed){event.preventDefault();return;}
@@ -160,6 +210,8 @@
             }
         });
         listen(group, 'keydown', event => {
+            if(node.file_group && event.key==='Enter'){event.preventDefault();event.stopPropagation();openFiles(node);return;}
+            if(event.key==='Enter' && (node.plan || node.planned)){event.preventDefault();select(node.path);if(node.has_children)navigate(node.path);else if(!node.planned && !node.concept)send({action:'open_file',path:node.path});return;}
             if(event.key==='Enter' && event.altKey){event.preventDefault();event.stopPropagation();if(!event.repeat){clearHold();inspectNode(node.path);}return;}
             if (event.key === 'Enter' && pinned && neighborhood.has(node.path)) {event.preventDefault();event.stopPropagation();window.dispatchEvent(new CustomEvent("dado-node-hold",{detail:{relationship:node.path}}));return;}
             if (event.key === 'Enter') {
@@ -172,7 +224,7 @@
         nodesLayer.append(group);
         const lines=node.concept?['']:[node.label.length>32?node.label.slice(0,31)+'…':node.label];
         if(node.concept)for(const word of node.label.split(/\s+/)){const i=lines.length-1;if(lines[i] && (lines[i]+' '+word).length>24)lines.push(word);else lines[i]+=(lines[i]?' ':'')+word;}
-        return { group, dot, label:null, directory: node.directory, text:node.label,lines };
+        return { group, dot, half, label:null, directory: node.directory, has_children:node.has_children, plan:node.plan, text:node.label,lines };
     }
     function drawEdge(key, a, b, opacity, parent = false) {
         if (scene.forming && !parent && !key.startsWith('old:') && !key.startsWith('tail:')) {
@@ -279,7 +331,7 @@
         window.dadoAtmosphere?.setScene(svg, [...points].map(([path,p])=>({...p,path,held:motionOptions.navigationMotion!==false && neighborhood.has(path)})).filter(visible), camera);
         if (transition && progress < 1) {
             for (const old of transition.old.tree.nodes) {
-                if (activeNodes.has(old.path) || old.forming) continue;
+                if (activeNodes.has(old.path) || old.forming || old.inspectionPosition) continue;
                 const start = transition.previous.get(old.path);
                 if (!start) continue;
                 points.set(old.path,cameraPoint({...railPoint(start,transition.from,transition.to,transition.scale,t),opacity:start.opacity*(1-ease(clamp((t-.25)/.75,0,1)))}));
@@ -355,6 +407,19 @@
             item.group.setAttribute('aria-pressed', isSelected ? 'true' : 'false');
             item.group.querySelector('.hit-area')?.setAttribute('r',Math.max(23,15/scale));
             item.dot.setAttribute('r', isRoot ? 7 : isSelected ? 6.5 : node.directory ? 5 : 3.5);
+            // Note badges use CSS pixel controls; keep their slots clear at every SVG scale.
+            const noteSize=(parseFloat(textStyle.getPropertyValue('--ui-control')) || 30)+2*(parseFloat(textStyle.getPropertyValue('--ui-space')) || 8);
+            const noteGap=(parseFloat(textStyle.getPropertyValue('--ui-gap')) || 4)+7*scale;
+            for(const marker of item.group.querySelectorAll('[data-note-kind]')) {
+                marker.setAttribute('x',(marker.dataset.noteKind==='comment'?-(noteSize+noteGap):noteGap)/scale);
+                marker.setAttribute('y',-(noteSize+noteGap)/scale);
+                marker.setAttribute('width',noteSize/scale);marker.setAttribute('height',noteSize/scale);
+            }
+            item.group.setAttribute('data-implementation',node.implementation || 'complete');
+            item.group.setAttribute('aria-label',node.label+(node.implementation ? ` · ${node.implementation==='empty'?'Not implemented':node.implementation==='partial'?'Partly implemented':'Fully implemented'}`:''));
+            const inner=Number(item.dot.getAttribute('r'))-2;
+            item.half.setAttribute('d',`M ${-inner} 0 A ${inner} ${inner} 0 0 0 ${inner} 0 Z`);
+            item.half.style.display=node.implementation==='partial'?'':'none';
             let activity=nodeActivity.get(node.path);
             if(activity && now>activity.until){nodeActivity.delete(node.path);activity=null;}
             item.group.toggleAttribute('data-active',!!activity);
@@ -462,7 +527,7 @@
         childParents = new Set(next.tree.nodes.filter(n => n.parent !== null).map(n => next.tree.nodes[n.parent].path));
         for (const node of next.tree.nodes) {
             const item = nodeElements.get(node.path);
-            if (item && (item.directory !== node.directory || item.text !== node.label)) { item.waveLayer?.remove();item.pulse?.remove(); item.group.remove(); nodeElements.delete(node.path); }
+            if (item && (item.directory !== node.directory || item.text !== node.label || item.plan!==node.plan || item.has_children!==node.has_children)) { item.waveLayer?.remove();item.pulse?.remove(); item.group.remove(); nodeElements.delete(node.path); }
         }
         navigationPending = false;
         if (navigation) {
@@ -498,6 +563,10 @@
         const group=event.target.closest?.('g[aria-label]');const path=[...nodeElements].find(([,item])=>item.group===group)?.[0];
         if(pinned && path && neighborhood.has(path))return;
         if(pinned)window.dispatchEvent(new CustomEvent("dado-node-hold",{detail:{close:true}}));
+        if(svg.hasAttribute('data-agent-relations')){
+            svg.removeAttribute('data-agent-relations');
+            conceptEvent('hide-related',null);
+        }
         clearHold();
         if(path && !space && !event.shiftKey && !event.ctrlKey && !event.metaKey)holdTimer=setTimeout(()=>{holdTimer=null;if(dragging && moved<5){inspectNode(path);svg.setPointerCapture(event.pointerId);pinTimer=setTimeout(()=>{pinTimer=null;if(held && dragging){pinned=true;svg.setAttribute("data-hold-pinned","true");hint("Relationships pinned · Click the canvas to release",2000);}},500);}},500);
         const p = svgPoint(event);
@@ -559,6 +628,7 @@
         travelPanRail(p);
     });
     function endDrag(event) {
+        if(!dragging && svg.hasAttribute('data-agent-relations'))return;
         if(pinTimer!==null)clearTimeout(pinTimer);pinTimer=null;
         if(!pinned || event.type==="pointercancel")clearHold();
         if (!dragging) return;
@@ -587,21 +657,27 @@
     listen(svg, 'pointerup', endDrag);
     listen(svg, 'pointercancel', endDrag);
     listen(svg, 'click', event => {
-        if (!holdConsumed && event.target === svg && moved < 5 && !event.shiftKey && !event.ctrlKey && !space) { selection.clear(); selected = null; send({action: 'select', path: null}); if(mode!=='folders')conceptEvent('select',null); hint(null); schedule(); }
+        if (!holdConsumed && event.target === svg && moved < 5 && !event.shiftKey && !event.ctrlKey && !space) { selection.clear(); selected = null;planEvent(null); send({action: 'select', path: null}); if(mode!=='folders')conceptEvent('select',null); hint(null); schedule(); }
     });
     function context(event) {
         event.preventDefault();
         if(mode !== 'folders')return;
         const group = event.target.closest?.('g[aria-label]');
         const path = [...nodeElements].find(([,item])=>item.group===group)?.[0];
+        const fileGroup=scene?.tree.nodes.find(n=>n.path===path && n.file_group);
+        if(fileGroup){openFiles(fileGroup);return;}
         if (path && !selection.has(path)) select(path);
         if (!path) { selection.clear(); selected=null; send({action:'select',path:null});schedule(); }
         const point=svgPoint(event);
-        send({action:'context',paths:path?[...selection]:[],x:event.clientX,y:event.clientY,point});
+        send({action:'context',paths:path?realSelection():[],x:event.clientX,y:event.clientY,point});
     }
     listen(svg,'contextmenu',context);
     listen(svg,'keydown',event=>{
-        if(event.key==='Escape'){clearHold();window.dispatchEvent(new CustomEvent('dado-node-hold',{detail:{close:true}}));}
+        if(event.key==='Escape')planEvent(null);
+        if(event.key==='Escape'){
+            if(svg.hasAttribute('data-agent-relations'))conceptEvent('hide-related',null);
+            clearHold();window.dispatchEvent(new CustomEvent('dado-node-hold',{detail:{close:true}}));
+        }
         if(event.key==='Escape' && mode!=='folders'){selection.clear();selected=null;conceptEvent('select',null);conceptEvent('preview',null);svg.focus({preventScroll:true});schedule();}
         if(event.code==='Space'){event.preventDefault();space=true;}
         if(event.key==='ContextMenu' || (event.key==='F10' && event.shiftKey)) {
@@ -627,10 +703,10 @@
         if(!action)return;
         event.preventDefault();event.stopPropagation();
         const rect=svg.getBoundingClientRect();
-        send({action:'context',command:action,paths:[...selection],x:rect.left+30,y:rect.top+30,point:{x:0,y:0}});
+        send({action:'context',command:action,paths:realSelection(),x:rect.left+30,y:rect.top+30,point:{x:0,y:0}});
     });
-    listen(window,'keyup',event=>{if(event.code==='Space')space=false;if(event.key==='Enter' && !pinned)clearHold();});
-    listen(window,'pointerup',endDrag);listen(window,'blur',()=>{clearHold();dragging=null;stopCameraMotion();});
+    listen(window,'keyup',event=>{if(event.code==='Space')space=false;if(event.key==='Enter' && !pinned && !svg.hasAttribute('data-agent-relations'))clearHold();});
+    listen(window,'pointerup',endDrag);listen(window,'blur',()=>{if(!svg.hasAttribute('data-agent-relations'))clearHold();dragging=null;stopCameraMotion();});
     listen(window,'dado-insight-close',clearHold);
     listen(window,'blur',()=>{space=false;dragging=null;stopCameraMotion();target={...camera};cameraTween=null;document.getElementById('scene-lasso')?.setAttribute('points','');});
     listen(svg, 'wheel', event => {
@@ -689,15 +765,26 @@
     window.dadoScene = {
         setGraph, dispose, report: hint,
         focusNode(path){nodeElements.get(path)?.group.focus({preventScroll:true});},
-        setFolderGraph(next){folderGraph={...next,mode:'folders'};if(mode==='folders')setGraph(folderGraph);},
+        setPlans(root,next){
+            if(planRoot===root && JSON.stringify(plans)===JSON.stringify(next))return;
+            planRoot=root;plans=next;
+            if(rawFolderGraph)this.setFolderGraph(rawFolderGraph);
+            if(rawConceptArgs)this.setConceptGraph(...rawConceptArgs);
+            if(window.dadoProjectModel?.root===root)window.dadoSidebar?.syncModel({root,model:window.DadoPlanGraph.concepts(window.dadoProjectModel.model,plans.items)});
+            schedule();
+        },
+        setFolderGraph(next){if(rawFolderGraph && rawFolderGraph.current!==next.current)planFocus=null;rawFolderGraph=next;folderGraph={...window.DadoPlanGraph.folders(next,planRoot,plans.items,planFocus),mode:'folders'};if(mode==='folders')setGraph(folderGraph);},
         setConceptGraph(model,focus,kind,overview,verified=null,arrived=null){
+            rawConceptArgs=[model,focus,kind,overview,verified,arrived];
             if(kind==='folders')return;
+            model=window.DadoPlanGraph.concepts(model,plans.items);
+            if(plans.items.length)window.dadoSidebar?.syncModel({root:planRoot,model});
             const current=model.concepts.find(n=>n.id===focus) || model.concepts.find(n=>!n.parent);
             if(!current){const empty={mode:kind,current:'concept:empty',parent:null,overview,tree:{nodes:[],notices:[]},connections:[]};conceptGraphs[kind]=empty;if(mode===kind)setGraph(empty);return;}
             const included=new Set([current.id]);
             for(let depth=0;depth<(overview?40:1);depth++){const parents=new Set(included);for(const c of model.concepts)if(parents.has(c.parent))included.add(c.id);}
             const concepts=[current,...model.concepts.filter(n=>n.id!==current.id && included.has(n.id))];
-            const nodes=concepts.map(c=>({path:'concept:'+c.id,concept:c.id,arriving:arrived?.includes(c.id) || (arrived===null && verified!==null && !verified.includes(c.id)),forming:verified!==null && !verified.includes(c.id),label:c.name,directory:model.concepts.some(n=>n.parent===c.id),has_children:model.concepts.some(n=>n.parent===c.id),parent:c.id===current.id?null:concepts.findIndex(n=>n.id===c.parent),position:[0,0,0]}));
+            const nodes=concepts.map(c=>({path:'concept:'+c.id,concept:c.id,plan:c.plan,planned:c.planned,implementation:c.implementation,arriving:!c.planned && (arrived?.includes(c.id) || (arrived===null && verified!==null && !verified.includes(c.id))),forming:!c.planned && verified!==null && !verified.includes(c.id),label:c.name,directory:model.concepts.some(n=>n.parent===c.id),has_children:model.concepts.some(n=>n.parent===c.id),parent:c.id===current.id?null:concepts.findIndex(n=>n.id===c.parent),position:[0,0,0]}));
             const descendants=nodes.map(()=>[]);for(const [i,n] of nodes.entries())if(n.parent!==null)descendants[n.parent].push(i);
             let cursor=0;function layout(i,depth){const children=descendants[i];const xs=children.map(j=>layout(j,depth+1));const x=xs.length?(xs[0]+xs.at(-1))/2:cursor++;const phase=i*2.399963;nodes[i].position=[x,depth*190+(depth?(i%4)*26+Math.sin(phase)*10:0),depth?Math.cos(phase)*105:0];return x;}
             layout(0,0);const center=nodes[0].position[0];for(const n of nodes)n.position[0]=(n.position[0]-center)*Math.min(260,900/Math.max(cursor,1));
@@ -712,6 +799,16 @@
                 for(const [level,lane] of lanes)for(const [i,n] of lane.entries()){n.parent=null;n.position=[(i-(lane.length-1)/2)*260,level*190,Math.sin(i*2.4)*40];}
             }
             conceptGraphs[kind]=next;if(mode===kind)setGraph(next);
+        },
+        showConceptRelations(id,evidence){
+            const isAgentView=svg.hasAttribute('data-agent-relations');
+            if(!id || mode==='folders'){
+                if(isAgentView){clearHold();svg.removeAttribute('data-agent-relations');}
+                return;
+            }
+            clearHold();
+            svg.setAttribute('data-agent-relations',id);
+            inspectNode('concept:'+id,evidence);
         },
         setMode(next){
             if(next===mode)return;

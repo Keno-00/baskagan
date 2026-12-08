@@ -53,3 +53,21 @@ The full Playwright suite checks browser interactions and the native Windows/Web
     npm ci
     npx playwright install chromium
     npm test
+
+
+### Optional folder checks
+
+The large-folder desktop check and the 6,001-file stress check are optional. They are outside the regular test suite. Run them when changing folder rules or scan limits:
+
+    npm run test:folder-rules
+    cargo test --locked large_summary_folder_does_not_fill_inventory_or_scene -- --ignored
+
+The background folder-classification protocol check is also optional:
+
+    cargo test --locked background_classifier_saves_validated_rules_and_reuses_user_file -- --ignored
+
+For the grouped file list and native editor workflow:
+
+    npm run test:folder-view
+
+The regular Rust tests keep small checks for rule matching, grouped folders, and file search/paging. Test backend processes hide their consoles on Windows.

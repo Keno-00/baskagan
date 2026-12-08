@@ -74,3 +74,43 @@ The small model runs only when you ask for an explanation. Verified explanations
 In the Systems canvas, Ctrl+scroll up/down zooms in/out around the cursor. Node labels scale with the zoom, with a readable minimum and a maximum size to limit crowding. Ordinary scrolling still traverses hierarchy levels, and Ctrl+plus/minus keeps its existing behavior.
 
 Level navigation follows the selected branch with damped travel and expanding or contracting connections. Space-drag along a branch to move into its next level, or drag downward to return to its parent; smaller and sideways drags keep ordinary panning. The current zoom is preserved.
+
+
+## Planned work
+
+Discuss a goal in chat even when its details are still unclear. The assistant can save the goal and its open questions as empty dots. These plans appear in both Folder hierarchy and Mental model. They are kept in the project's `.dado/deliberation.json`, separately from source-backed explanations.
+
+An empty outline means the work is not implemented. A semicircle inside a separate outline means a file still has unfinished parts. A filled dot means the stated work is implemented. These shapes do not show approval or test results.
+
+Select a planned dot to read its goal, open questions, and discussion. Use the comment action to discuss that exact goal. Explore a file to see its unfinished child tasks. An existing source link opens the file; a future path stays a plan until it is created.
+
+Approval stays in chat and annotations, scoped to the exact information you approved. Missing details stay open. Full access removes tool approval dialogs while keeping this discussion process.
+
+## Folder rules
+
+Crowded folders show their files as one count item. Open that item to search and browse files in the side lane. Files open in the editor, and the graph stays in place. Small folders keep their individual file nodes.
+
+On the first project check, the configured small model prepares `.dadoignore` in the project root. It uses a limited folder survey before the full source scan. Existing rules are kept when you reopen the project.
+
+The file uses JSON with three levels:
+
+- `ignore`: omit the folder from Systems and project tools.
+- `summary`: show the folder as one item and skip its contents during automatic scans and searches. Open or request that folder directly to inspect it.
+- `include`: scan source files normally, within the app's limits.
+
+For example:
+
+```json
+{
+  "version": 1,
+  "rules": [
+    { "path": "build", "level": "ignore", "reason": "Generated build output" },
+    { "path": "vendor", "level": "summary", "reason": "Third-party libraries" },
+    { "path": "src", "level": "include", "reason": "Project source" }
+  ]
+}
+```
+
+Paths are exact paths relative to the project root, with `/` between folder names. Rules apply to descendants; a more specific rule takes priority. You can edit the file to change the model's choices. The file does not support wildcard patterns. Secret files and links remain protected.
+
+A failed scan shows a brief error and stops checking until a rule change or manual retry. Invalid saved rules are reported rather than replaced. If the first model check fails, change the small model, correct or create `.dadoignore`, or retry project understanding from General settings.

@@ -45,6 +45,7 @@ window.startChat = function (send, avatar) {
     const sessionWaiters = new Set();
     let reviewDialog = null, reviewEpoch = 0;
     const applyingReviews=new Set();
+    const savingGraphEdits=new Set();
     let selectedComments=[];
     const sessionReady = () => runtimeSession?.root === projectRoot && runtimeSession?.generation === projectGeneration && !!runtimeSession?.projectId;
     function waitForSession(root, generation) {
@@ -104,6 +105,7 @@ window.startChat = function (send, avatar) {
         const chat=conversation();
         window.dadoHistory?.restore({chat:chat?.id || '',revision:historyRevision,follow:pinned,messages:(chat?.messages || []).map(record=>({
             ...record,text:record.text || '',changes:record.changes?{...record.changes,applying:applyingReviews.has(record.id)}:null,tools:(record.tools || []).map(tool=>({...tool,output:tool.output || ''})),clock:new Date(record.time).toLocaleTimeString([],{hour:'numeric',minute:'2-digit'}),response:responseStatus(record),
+            graph_proposals:(record.graph_proposals || []).map(card=>savingGraphEdits.has(card.id)?{...card,status:'saving'}:card),
             approvals:[...jobs.values()].filter(job=>job.root===projectRoot && job.generation===projectGeneration && job.chat.id===chat.id && job.placeholder.id===record.id).flatMap(job=>[...(job.approvals?.values() || [])].map(approval=>({...approval,requestId:job.requestId})))
         }))});
     }
@@ -347,7 +349,7 @@ window.startChat = function (send, avatar) {
         renderMessage(response); updateSend();
         const account=JSON.stringify(aiState.account),mode=record.skillCreation?'chat':projectState.settings.agentMode || (aiState.inspectionAvailable ? 'inspect' : 'chat');
         job.mode=mode;response.mode=mode;
-        job.toolsVersion=record.skillCreation?'skill-draft-v1':mode==='inspect'?'inspect-skills-v4':mode==='approve'?'approve-skills-v3':mode==='full'?'full-native-v2':'chat-v1';
+        job.toolsVersion=record.skillCreation?'skill-draft-v1':mode+'-systems-v1';
         const editorContext=window.dadoWorkbench?.agentContext() || {};
         send({action:'ai-send',requestId,root:projectRoot,projectId:job.projectId,generation:job.generation,chat:chat.id,threadId:!record.skillCreation && chat.codexAccount===account && chat.codexMode===mode && chat.codexProjectId===job.projectId && chat.codexToolsVersion===job.toolsVersion ? chat.codexThreadId : null,mode,selectedFile:editorContext.selectedFile,buffers:editorContext.buffers || [],model:projectState.settings.model,effort:projectState.settings.reasoningEffort || null,text:record.text,attachments:record.attachments,skills:record.skills || [],comments:record.comments,history,context:window.dadoSidebar?.context() || {}});
         flush();
@@ -375,6 +377,12 @@ window.startChat = function (send, avatar) {
         if (event.kind==='usage') {if(event.generation != null && event.generation!==projectGeneration) return; usage=aiState.account ? event.limits : null; window.dadoSidebar?.refreshAI(); return;}
         const job=jobs.get(event.requestId); if (!job || job.root!==event.root || job.chat.id!==event.chat || job.projectId!==event.projectId || job.generation!==event.generation) return;
         const visible=projectRoot===job.root && projectGeneration===job.generation && projectState?.active===job.chat.id;
+        if(event.kind==='systems_view' && visible)window.dispatchEvent(new CustomEvent('dado-systems-view',{detail:event}));
+        if(event.kind==='graph_proposal'){
+            job.placeholder.graph_proposals ||= [];
+            job.placeholder.graph_proposals.push({id:newId(),status:'pending',proposal:event.proposal});
+            if(visible)publishHistory();
+        }
         if (event.kind==='lifecycle') {
             job.placeholder.phase=event.phase;
             if(visible)publishHistory();
@@ -457,6 +465,19 @@ window.startChat = function (send, avatar) {
             else if(action==='review' || action==='apply'){const record=conversation()?.messages.find(item=>item.id===id);if(record?.changes){if(action==='review' && reviewDialog?.record.id===id && reviewDialog.shown)closeReview();else openReview(record,action==='apply');}}
             else if(action==='review-close')closeReview();
             else if(action==='review-apply')applyReview();
+            else if(action==='graph-apply' || action==='graph-undo'){
+                const card=conversation()?.messages.find(item=>item.id===id)?.graph_proposals?.find(item=>item.id===value);
+                const undo=action==='graph-undo', expected=undo?'applied':'pending';
+                if(!card || card.status!==expected || savingGraphEdits.has(card.id))return;
+                const root=projectRoot, scope=projectGeneration;
+                savingGraphEdits.add(card.id);card.issue='';publishHistory();
+                rpc(action,{root,state:card.proposal}).then(()=>{
+                    card.status=undo?'undone':'applied';
+                }).catch(error=>{card.status=expected;card.issue=error.message;}).finally(()=>{
+                    savingGraphEdits.delete(card.id);
+                    if(root===projectRoot && scope===projectGeneration){publishHistory();persist();}
+                });
+            }
             else if(action==='layout-open')window.dadoHistory?.layout(true,projectState?.settings.layout || 0);
             else if(action==='layout')chooseLayout(Number(id));
             else if(action==='approval'){
