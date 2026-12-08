@@ -11,14 +11,21 @@ mod chat;
 mod chat_history;
 mod composer;
 mod constellation;
+mod dadoignore;
+mod deliberation;
+mod file_browser;
+mod graph_corrections;
+mod graphify_evidence;
 mod markdown;
 mod model_selector;
 mod node_insight;
 mod permission_selector;
+mod plan_ui;
 mod project_model;
 mod project_store;
 mod sidebar_ui;
 mod skill_creator;
+mod systems_agent;
 mod systems_ui;
 mod terminal;
 mod titlebar;
@@ -105,10 +112,10 @@ fn App() -> Element {
         selected_file: Signal::new(None),
     });
     use_effect(move || {
-        if let Some(path) = project.read().as_ref() {
-            if let Err(problem) = welcome::remember(path) {
-                error.set(problem);
-            }
+        if let Some(path) = project.read().as_ref()
+            && let Err(problem) = welcome::remember(path)
+        {
+            error.set(problem);
         }
         status.path.set(
             project

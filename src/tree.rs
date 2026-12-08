@@ -1,12 +1,16 @@
 use std::path::{Path, PathBuf};
 
 const NODE_LIMIT: usize = 2000;
+const FILE_GROUP_THRESHOLD: usize = 24;
+const ENTRY_LIMIT: usize = 100_000;
 
 #[derive(Clone, Debug, serde::Serialize)]
 pub struct Node {
     pub path: PathBuf,
     pub label: String,
     pub directory: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub file_group: Option<PathBuf>,
     pub has_children: bool,
     pub parent: Option<usize>,
     pub position: [f64; 3],
@@ -16,12 +20,28 @@ pub struct Node {
 pub struct Tree {
     pub nodes: Vec<Node>,
     pub notices: Vec<String>,
+    #[serde(skip)]
+    entries_left: usize,
 }
 
 impl Tree {
+    #[cfg(test)]
     pub fn read(path: &Path, overview: bool) -> Self {
-        let mut tree = Self::default();
-        tree.visit(path, None, 0, overview);
+        Self::read_project(path, path, overview)
+    }
+    pub fn read_project(root: &Path, path: &Path, overview: bool) -> Self {
+        let mut tree = Self {
+            entries_left: ENTRY_LIMIT,
+            ..Self::default()
+        };
+        let policy = match crate::dadoignore::Policy::load(root) {
+            Ok(policy) => policy,
+            Err(error) => {
+                tree.notices.push(error);
+                crate::dadoignore::Policy::default()
+            }
+        };
+        tree.visit(path, None, 0, overview, root, &policy);
         if !path.is_dir() {
             tree.notices
                 .push("This folder is no longer available.".into());
@@ -44,7 +64,15 @@ impl Tree {
         tree
     }
 
-    fn visit(&mut self, path: &Path, parent: Option<usize>, depth: usize, overview: bool) {
+    fn visit(
+        &mut self,
+        path: &Path,
+        parent: Option<usize>,
+        depth: usize,
+        overview: bool,
+        root: &Path,
+        policy: &crate::dadoignore::Policy,
+    ) {
         let directory = path.is_dir() && !path.is_symlink();
         let index = self.nodes.len();
         self.nodes.push(Node {
@@ -55,11 +83,16 @@ impl Tree {
                 .to_string_lossy()
                 .into(),
             directory,
+            file_group: None,
             has_children: false,
             parent,
             position: [0.0; 3],
         });
-        if !directory {
+        if !directory
+            || (parent.is_some()
+                && policy.level(root, path) != crate::dadoignore::Level::Include
+                && !policy.included_below(root, path))
+        {
             return;
         }
         if !overview && depth > 0 {
@@ -85,14 +118,65 @@ impl Tree {
             }
         };
         let mut paths = Vec::new();
+        let mut files = Vec::new();
+        let mut file_count = 0;
+        let mut capped = false;
         for entry in entries {
-            match entry {
-                Ok(entry) => paths.push(entry.path()),
-                Err(_) => self.notices.push(format!(
-                    "Some entries in {} could not be read.",
-                    path.display()
-                )),
+            if self.entries_left == 0 {
+                capped = true;
+                break;
             }
+            self.entries_left -= 1;
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(_) => {
+                    self.notices.push(format!(
+                        "Some entries in {} could not be read.",
+                        path.display()
+                    ));
+                    continue;
+                }
+            };
+            let child = entry.path();
+            if crate::project_store::linked(&child)
+                || child
+                    .file_name()
+                    .is_some_and(|n| [".git", ".dado"].contains(&n.to_string_lossy().as_ref()))
+            {
+                continue;
+            }
+            if policy.level(root, &child) == crate::dadoignore::Level::Ignore
+                && !policy.included_below(root, &child)
+            {
+                continue;
+            }
+            if depth > 0
+                && policy.level(root, path) != crate::dadoignore::Level::Include
+                && policy.level(root, &child) != crate::dadoignore::Level::Include
+                && !policy.included_below(root, &child)
+            {
+                continue;
+            }
+            if child.is_dir() {
+                if paths.len() < NODE_LIMIT {
+                    paths.push(child);
+                } else {
+                    capped = true;
+                }
+            } else {
+                file_count += 1;
+                if files.len() < FILE_GROUP_THRESHOLD {
+                    files.push(child);
+                }
+            }
+        }
+        let grouped = file_count >= FILE_GROUP_THRESHOLD || capped && file_count > 0;
+        if !grouped {
+            paths.extend(files);
+        }
+        if capped {
+            self.notices
+                .push("Folder listing limited. Search the file list to narrow the results.".into());
         }
         paths.sort_by_key(|p| {
             (
@@ -103,7 +187,7 @@ impl Tree {
                     .to_lowercase(),
             )
         });
-        self.nodes[index].has_children = !paths.is_empty();
+        self.nodes[index].has_children = !paths.is_empty() || file_count > 0;
         for child in paths {
             if self.nodes.len() >= NODE_LIMIT {
                 self.notices.push(format!(
@@ -111,15 +195,18 @@ impl Tree {
                 ));
                 break;
             }
-            if overview
-                && child.file_name().is_some_and(|n| {
-                    [".git", ".dado", "node_modules", "target"]
-                        .contains(&n.to_string_lossy().as_ref())
-                })
-            {
-                continue;
-            }
-            self.visit(&child, Some(index), depth + 1, overview);
+            self.visit(&child, Some(index), depth + 1, overview, root, policy);
+        }
+        if grouped && self.nodes.len() < NODE_LIMIT {
+            self.nodes.push(Node {
+                path: PathBuf::from(format!("files:{}", path.display())),
+                label: format!("{file_count}{} files", if capped { "+" } else { "" }),
+                directory: false,
+                file_group: Some(path.to_path_buf()),
+                has_children: false,
+                parent: Some(index),
+                position: [0.0; 3],
+            });
         }
     }
 
@@ -161,6 +248,43 @@ impl Tree {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn crowded_files_share_one_item_and_folders_keep_their_hierarchy() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir(root.path().join("nested")).unwrap();
+        for i in 0..80 {
+            std::fs::write(root.path().join(format!("file-{i}.rs")), "source").unwrap();
+        }
+        for i in 0..30 {
+            std::fs::write(root.path().join(format!("nested/file-{i}.rs")), "source").unwrap();
+        }
+        let focused = Tree::read(root.path(), false);
+        assert_eq!(focused.nodes.len(), 3);
+        let group = focused
+            .nodes
+            .iter()
+            .find(|n| n.file_group.is_some())
+            .unwrap();
+        assert_eq!(group.label, "80 files");
+        assert_eq!(group.file_group.as_deref(), Some(root.path()));
+        let overview = Tree::read(root.path(), true);
+        assert_eq!(overview.nodes.len(), 4);
+        assert_eq!(
+            overview
+                .nodes
+                .iter()
+                .filter(|n| n.file_group.is_some())
+                .count(),
+            2
+        );
+        assert!(
+            overview
+                .nodes
+                .iter()
+                .all(|n| n.directory || n.file_group.is_some())
+        );
+    }
 
     #[test]
     fn focused_and_overview_preserve_hierarchy() {

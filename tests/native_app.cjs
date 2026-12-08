@@ -18,6 +18,10 @@ async function nativeApp(options = {}) {
     fs.mkdirSync(path.join(project, 'nested'));
     fs.writeFileSync(path.join(project, 'nested', 'child.rs'), '// nested file\n');
     options.setup?.(project, fixture);
+    const mockCli = path.join(fixture, 'mock-codex.cmd');
+    if (options.mockAgent) {
+        fs.writeFileSync(mockCli, '@"' + process.execPath + '" "' + path.resolve(__dirname, 'mock_codex.cjs') + '"\r\n');
+    }
     const port = await new Promise((resolve, reject) => {
         const server = net.createServer();
         server.on('error', reject);
@@ -30,7 +34,7 @@ async function nativeApp(options = {}) {
             DADO_USER_HOME: process.env.DADO_USER_HOME || path.join(fixture,'user'),
             WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port}`,
             // These checks don't need account access or an agent process.
-            DADO_CODEX_BIN: path.join(fixture, 'no-agent.exe'),
+            DADO_CODEX_BIN: options.mockAgent ? mockCli : path.join(fixture, 'no-agent.exe'),
         },
     });
     let launchError;

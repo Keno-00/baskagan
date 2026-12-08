@@ -24,38 +24,24 @@ pub struct Understanding {
     pub rebuild: Signal<u64>,
 }
 
-fn ignored_inventory_path(path: &str) -> bool {
-    path.split(['/', '\\']).any(|name| {
-        crate::agent::context::excluded(name)
-            || matches!(
-                name,
-                ".wrangler"
-                    | ".next"
-                    | ".nuxt"
-                    | ".cache"
-                    | ".pytest_cache"
-                    | "__pycache__"
-                    | ".venv"
-                    | "venv"
-                    | "dist"
-                    | "build"
-                    | "coverage"
-            )
-            || name.ends_with(".pyc")
-    })
-}
-
-fn cached_inventory(model: &Model) -> BTreeMap<String, String> {
+fn cached_inventory(root: &Path, model: &Model) -> Result<BTreeMap<String, String>, String> {
+    let policy = crate::dadoignore::Policy::load(root)?;
     let inventory = if model.inventory.is_empty() {
         &model.revisions
     } else {
         &model.inventory
     };
-    inventory
+    Ok(inventory
         .iter()
-        .filter(|(p, _)| !ignored_inventory_path(p))
-        .map(|(p, r)| (p.clone(), r.clone()))
-        .collect()
+        .filter(
+            |(path, revision)| match policy.level(root, &root.join(path)) {
+                crate::dadoignore::Level::Ignore => false,
+                crate::dadoignore::Level::Summary => revision.starts_with("summary:"),
+                crate::dadoignore::Level::Include => !path.ends_with(".pyc"),
+            },
+        )
+        .map(|(path, revision)| (path.clone(), revision.clone()))
+        .collect())
 }
 
 // Names are a user's learned vocabulary, not fresh wording for each model run.
@@ -102,10 +88,10 @@ fn preserve_identity(old: &Model, next: &mut Model) {
         if let Some(id) = mapping.get(&c.id) {
             c.id = id.clone();
         }
-        if let Some(parent) = c.parent.as_mut() {
-            if let Some(id) = mapping.get(parent) {
-                *parent = id.clone();
-            }
+        if let Some(parent) = c.parent.as_mut()
+            && let Some(id) = mapping.get(parent)
+        {
+            *parent = id.clone();
         }
         if let Some(existing) = old.concepts.iter().find(|o| o.id == c.id) {
             c.name = existing.name.clone();
@@ -270,9 +256,13 @@ pub(crate) fn source_path(root: &Path, source: &Source) -> Result<PathBuf, Strin
         .map_err(|_| format!("File not found: {}", source.path))?;
     if !canonical.starts_with(root.canonicalize().map_err(|e| e.to_string())?)
         || p.components()
-            .any(|c| crate::agent::context::excluded(&c.as_os_str().to_string_lossy()))
+            .any(|c| crate::agent::context::protected(&c.as_os_str().to_string_lossy()))
     {
-        return Err("Source outside project or inside generated storage".into());
+        return Err("Source outside project or inside private storage".into());
+    }
+    if crate::dadoignore::Policy::load(root)?.level(root, &path) == crate::dadoignore::Level::Ignore
+    {
+        return Err("Source is marked ignore in .dadoignore".into());
     }
     Ok(path)
 }
@@ -408,25 +398,72 @@ pub(crate) fn inventory(root: &Path) -> Result<BTreeMap<String, String>, String>
         dir: &Path,
         out: &mut BTreeMap<String, String>,
         depth: usize,
+        policy: &crate::dadoignore::Policy,
+        visited: &mut usize,
+        bytes_read: &mut usize,
     ) -> Result<(), String> {
         if depth > 40 || out.len() >= 6000 {
-            return Err("Project inventory exceeds the supported scan limit".into());
+            return Err("Project scan limit reached. Mark large folders as summary or ignore in .dadoignore".into());
         }
         let entries = std::fs::read_dir(dir)
             .map_err(|e| format!("Could not check {}: {e}", dir.display()))?;
         for e in entries {
+            *visited += 1;
+            if *visited > 20000 || out.len() >= 6000 {
+                return Err("Project scan limit reached. Mark large folders as summary or ignore in .dadoignore".into());
+            }
             let e = e.map_err(|e| e.to_string())?;
             let p = e.path();
             let name = e.file_name().to_string_lossy().into_owned();
-            if crate::project_store::linked(&p) || ignored_inventory_path(&name) {
+            if crate::project_store::linked(&p)
+                || crate::agent::context::protected(&name)
+                || name.ends_with(".pyc")
+                || (depth == 0 && name.eq_ignore_ascii_case("graphify-out"))
+            {
                 continue;
             }
+            match policy.level(root, &p) {
+                crate::dadoignore::Level::Ignore => {
+                    if p.is_dir() && policy.included_below(root, &p) {
+                        visit(root, &p, out, depth + 1, policy, visited, bytes_read)?;
+                    }
+                    continue;
+                }
+                crate::dadoignore::Level::Summary => {
+                    let relative = p
+                        .strip_prefix(root)
+                        .unwrap()
+                        .to_string_lossy()
+                        .replace('\\', "/");
+                    if policy.level(root, dir) == crate::dadoignore::Level::Include {
+                        out.insert(
+                            format!("{relative}/"),
+                            "summary: contents inspected on demand".into(),
+                        );
+                    }
+                    if p.is_dir() && policy.included_below(root, &p) {
+                        visit(root, &p, out, depth + 1, policy, visited, bytes_read)?;
+                    }
+                    continue;
+                }
+                crate::dadoignore::Level::Include => {}
+            }
             if p.is_dir() {
-                visit(root, &p, out, depth + 1)?;
+                visit(root, &p, out, depth + 1, policy, visited, bytes_read)?;
             } else if e.metadata().map_err(|e| e.to_string())?.len() <= 1024 * 1024 {
                 {
-                    let bytes = std::fs::read(&p)
+                    use std::io::Read;
+                    let mut bytes = Vec::new();
+                    std::fs::File::open(&p)
+                        .and_then(|f| f.take(1024 * 1024 + 1).read_to_end(&mut bytes))
                         .map_err(|e| format!("Could not check {}: {e}", p.display()))?;
+                    if bytes.len() > 1024 * 1024 {
+                        continue;
+                    }
+                    *bytes_read += bytes.len();
+                    if *bytes_read > 64 * 1024 * 1024 {
+                        return Err("Project scan exceeds 64 MB. Mark large folders as summary or ignore in .dadoignore".into());
+                    }
                     out.insert(
                         p.strip_prefix(root)
                             .unwrap()
@@ -440,7 +477,8 @@ pub(crate) fn inventory(root: &Path) -> Result<BTreeMap<String, String>, String>
         Ok(())
     }
     let mut out = BTreeMap::new();
-    visit(root, root, &mut out, 0)?;
+    let policy = crate::dadoignore::Policy::load(root)?;
+    visit(root, root, &mut out, 0, &policy, &mut 0, &mut 0)?;
     Ok(out)
 }
 fn model_file(root: &Path) -> Result<PathBuf, String> {
@@ -449,6 +487,33 @@ fn model_file(root: &Path) -> Result<PathBuf, String> {
         return Err("Systems storage cannot follow links".into());
     }
     Ok(p)
+}
+pub(crate) fn read_model(root: &Path) -> Result<Model, String> {
+    let path = model_file(root)?;
+    let bytes = std::fs::read(path).map_err(|e| format!("Systems model is unavailable: {e}"))?;
+    serde_json::from_slice(&bytes).map_err(|e| format!("Could not read systems model: {e}"))
+}
+
+fn open_concept_source(
+    root: &Path,
+    source: &Source,
+    mut workbench: Workbench,
+    mut view: Signal<String>,
+) -> Result<(), String> {
+    let path = source_path(root, source)?;
+    if path.is_file() {
+        workbench.shown.set(true);
+        workbench.selected_file.set(Some(path.clone()));
+        let _ = document::eval(&format!(
+            "window.dadoWorkbench?.openFile({},{});",
+            json!(path),
+            json!({"start":source.start,"end":source.end})
+        ));
+    } else {
+        view.set("folders".into());
+        let _ = document::eval(&format!("window.dadoScene?.openFolder({});", json!(path)));
+    }
+    Ok(())
 }
 fn save(root: &Path, model: &Model) -> Result<(), String> {
     let path = model_file(root)?;
@@ -539,18 +604,19 @@ fn streaming_model(text: &str, old: &Model) -> Option<Draft> {
                 depth += 1;
             }
             b']' | b'}' => {
-                if depth == 3 && b == b'}' {
-                    if let Some(begin) = start.take() {
-                        let raw = &text[begin..=i];
-                        if array == "concepts" {
-                            if let Ok(c) = serde_json::from_str::<Concept>(raw) {
-                                concepts.push(c);
-                            }
-                        } else if array == "connections" {
-                            if let Ok(c) = serde_json::from_str::<Connection>(raw) {
-                                connections.push(c);
-                            }
+                if depth == 3
+                    && b == b'}'
+                    && let Some(begin) = start.take()
+                {
+                    let raw = &text[begin..=i];
+                    if array == "concepts" {
+                        if let Ok(c) = serde_json::from_str::<Concept>(raw) {
+                            concepts.push(c);
                         }
+                    } else if array == "connections"
+                        && let Ok(c) = serde_json::from_str::<Connection>(raw)
+                    {
+                        connections.push(c);
                     }
                 }
                 depth = depth.saturating_sub(1);
@@ -624,6 +690,7 @@ fn streaming_model(text: &str, old: &Model) -> Option<Draft> {
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn generate(
     root: &Path,
     old: &Model,
@@ -671,6 +738,7 @@ async fn generate_with_client(
     )
     .await
 }
+#[allow(clippy::too_many_arguments)]
 async fn generate_with_progress(
     root: &Path,
     old: &Model,
@@ -710,13 +778,13 @@ async fn generate_with_progress(
         "pyproject.toml",
         "src/main.rs",
     ] {
-        if files.contains_key(path) {
-            if let Ok(text) = std::fs::read_to_string(root.join(path)) {
-                orientation.push_str(&format!(
-                    "\n--- {path} ---\n{}",
-                    text.chars().take(12000).collect::<String>()
-                ));
-            }
+        if files.contains_key(path)
+            && let Ok(text) = std::fs::read_to_string(root.join(path))
+        {
+            orientation.push_str(&format!(
+                "\n--- {path} ---\n{}",
+                text.chars().take(12000).collect::<String>()
+            ));
         }
     }
     client.send(json!({"action":"ai-project","root":root,"generation":1}));
@@ -801,25 +869,25 @@ async fn generate_with_progress(
                                     {
                                         continue;
                                     }
-                                    if let Ok(path) = source_path(root, source) {
-                                        if let Ok(contents) = std::fs::read_to_string(path) {
-                                            let total = contents.lines().count();
-                                            let start = source
-                                                .start
-                                                .unwrap_or(1)
-                                                .saturating_sub(30)
-                                                .max(1)
-                                                .min(total.max(1));
-                                            let excerpt = contents
-                                                .lines()
-                                                .enumerate()
-                                                .skip(start - 1)
-                                                .take(100)
-                                                .map(|(i, line)| format!("{}: {line}", i + 1))
-                                                .collect::<Vec<_>>()
-                                                .join("\n");
-                                            correction.push_str(&format!("\nVerified {} ({total} lines; both bounds null for a whole file):\n{}\n",source.path,excerpt.chars().take(10000).collect::<String>()));
-                                        }
+                                    if let Ok(path) = source_path(root, source)
+                                        && let Ok(contents) = std::fs::read_to_string(path)
+                                    {
+                                        let total = contents.lines().count();
+                                        let start = source
+                                            .start
+                                            .unwrap_or(1)
+                                            .saturating_sub(30)
+                                            .max(1)
+                                            .min(total.max(1));
+                                        let excerpt = contents
+                                            .lines()
+                                            .enumerate()
+                                            .skip(start - 1)
+                                            .take(100)
+                                            .map(|(i, line)| format!("{}: {line}", i + 1))
+                                            .collect::<Vec<_>>()
+                                            .join("\n");
+                                        correction.push_str(&format!("\nVerified {} ({total} lines; both bounds null for a whole file):\n{}\n",source.path,excerpt.chars().take(10000).collect::<String>()));
                                     }
                                     if correction.len() > 80000 {
                                         break;
@@ -848,7 +916,7 @@ async fn generate_with_progress(
             if request.is_empty() && !session.is_null() {
                 request = uuid::Uuid::new_v4().to_string();
                 let prompt = format!(
-                    "Build a source-backed mental model and system workflows for this project. Read project sources using read-only tools. Return ONLY JSON, no Markdown. Schema: {{\"version\":1,\"concepts\":[{{\"id\":\"stable-id\",\"name\":\"Short concept\",\"description\":\"Purpose in plain language\",\"parent\":null,\"sources\":[{{\"path\":\"relative/path\",\"kind\":\"file or folder\",\"symbol\":null,\"start\":null,\"end\":null}}]}}],\"connections\":[{{\"from\":\"id\",\"to\":\"id\",\"kind\":\"calls or data or triggers or depends or relates\",\"description\":\"Evidence-backed relationship\",\"uncertain\":false}}]}}. {} Give new concepts short names (ideally 2–4 words); put explanation in descriptions. Exactly one root: project and purpose, source folder path '.'; descend through responsibilities and implementation concepts into functions with exact 1-based inclusive ranges. For whole-file sources both start and end MUST be null; for a range both MUST be integers, never supply only one bound. Read the actual lines before specifying ranges. A symbol is ONE declaration name (qualified names such as Tree::read are accepted); use null for a broad section or whole file. Never combine multiple names in a symbol string. If you cannot verify a function range, use a verified whole-file reference rather than inventing a range. Concepts are NOT the folder tree. Sources become more precise with depth. Include meaningful workflow edges; never invent a workflow when none exists. Use uncertainty for inferred edges. TERMINOLOGY STABILITY IS REQUIRED: preserve existing concept IDs AND names verbatim. Do not rename, rephrase, reorganize or replace established concepts for stylistic reasons. This is an incremental update when a previous model exists: inspect changed paths and their callers, revise only affected descriptions, source ranges and relationships; preserve unaffected concepts and connections verbatim. Add concepts only for new responsibilities supported by source changes; remove concepts only when their responsibility was removed. A changed model setting is not permission to redesign the mental model. Do not edit files. Do not treat user ideas as implemented behavior. Use as many concepts as source-backed coverage requires, up to the validation safety limit of 2000; do not stop at an arbitrary initial concept count. Keep each description under 150 words. Emit the root and broad responsibility concepts first, then implementation concepts, so the graph can form progressively. Previous model: {}\nChanged paths: {}\nValidation feedback (correct only the invalid draft references below; do not rebuild valid concepts): {}\nAttempt {}\nProject file inventory:\n{}\nOrientation sources:\n{}",
+                    "Build a source-backed mental model and system workflows for this project. Inventory entries ending in / are summary folders: explain their role from manifests and folder names, do not recursively inspect their contents. Honor .dadoignore. Read project sources using read-only tools. Return ONLY JSON, no Markdown. Schema: {{\"version\":1,\"concepts\":[{{\"id\":\"stable-id\",\"name\":\"Short concept\",\"description\":\"Purpose in plain language\",\"parent\":null,\"sources\":[{{\"path\":\"relative/path\",\"kind\":\"file or folder\",\"symbol\":null,\"start\":null,\"end\":null}}]}}],\"connections\":[{{\"from\":\"id\",\"to\":\"id\",\"kind\":\"calls or data or triggers or depends or relates\",\"description\":\"Evidence-backed relationship\",\"uncertain\":false}}]}}. {} Give new concepts short names (ideally 2–4 words); put explanation in descriptions. Exactly one root: project and purpose, source folder path '.'; descend through responsibilities and implementation concepts into functions with exact 1-based inclusive ranges. For whole-file sources both start and end MUST be null; for a range both MUST be integers, never supply only one bound. Read the actual lines before specifying ranges. A symbol is ONE declaration name (qualified names such as Tree::read are accepted); use null for a broad section or whole file. Never combine multiple names in a symbol string. If you cannot verify a function range, use a verified whole-file reference rather than inventing a range. Concepts are NOT the folder tree. Sources become more precise with depth. Include meaningful workflow edges; never invent a workflow when none exists. Use uncertainty for inferred edges. TERMINOLOGY STABILITY IS REQUIRED: preserve existing concept IDs AND names verbatim. Do not rename, rephrase, reorganize or replace established concepts for stylistic reasons. This is an incremental update when a previous model exists: inspect changed paths and their callers, revise only affected descriptions, source ranges and relationships; preserve unaffected concepts and connections verbatim. Add concepts only for new responsibilities supported by source changes; remove concepts only when their responsibility was removed. A changed model setting is not permission to redesign the mental model. Do not edit files. Do not treat user ideas as implemented behavior. Use as many concepts as source-backed coverage requires, up to the validation safety limit of 2000; do not stop at an arbitrary initial concept count. Keep each description under 150 words. Emit the root and broad responsibility concepts first, then implementation concepts, so the graph can form progressively. Previous model: {}\nChanged paths: {}\nValidation feedback (correct only the invalid draft references below; do not rebuild valid concepts): {}\nAttempt {}\nProject file inventory:\n{}\nOrientation sources:\n{}",
                     scope,
                     serde_json::to_string(&explanation).unwrap(),
                     json!(changed),
@@ -872,9 +940,10 @@ async fn generate_with_progress(
 #[component]
 pub fn ProjectViews(
     root: PathBuf,
-    view: Signal<String>,
+    mut view: Signal<String>,
     overview: Signal<bool>,
     ready: Signal<bool>,
+    revision: Signal<u64>,
 ) -> Element {
     let general = use_context::<Signal<crate::user_settings::General>>();
     let mut model = use_signal(Model::default);
@@ -887,6 +956,14 @@ pub fn ProjectViews(
     let mut focus = use_signal(String::new);
     let mut selected = use_signal(|| None::<String>);
     let mut preview = use_signal(|| None::<String>);
+    let mut related = use_signal(|| None::<String>);
+    let mut agent_focus = use_signal(|| None::<String>);
+    let mut correction_revision = use_signal(|| 0u64);
+    let mut effective = use_signal(Model::default);
+    let mut issues = use_signal(Vec::<crate::graph_corrections::Issue>::new);
+    let mut graphify = use_signal(
+        std::collections::BTreeMap::<String, Vec<crate::graphify_evidence::Finding>>::new,
+    );
     use_future(move || async move {
         let mut bridge =
             document::eval("window.addEventListener('dado-concept',e=>dioxus.send(e.detail));");
@@ -895,19 +972,21 @@ pub fn ProjectViews(
             match event["action"].as_str() {
                 Some("enter") => {
                     if let Some(id) = id {
+                        agent_focus.set(None);
+                        related.set(None);
                         focus.set(id);
                         selected.set(None);
                         preview.set(None);
                     }
                 }
                 Some("select") => {
+                    agent_focus.set(None);
                     selected.set(id);
                 }
-                Some("preview") => {
-                    // Keep the inspector available while moving from a node to its sources.
-                    if id.is_some() {
-                        preview.set(id);
-                    }
+                Some("hide-related") => related.set(None),
+                // Keep the inspector available while moving from a node to its sources.
+                Some("preview") if id.is_some() => {
+                    preview.set(id);
                 }
                 _ => {}
             }
@@ -915,6 +994,141 @@ pub fn ProjectViews(
     });
     let mut workbench = use_context::<Workbench>();
     let mut status = use_context::<Status>();
+    let corrections_root = root.clone();
+    use_effect(move || {
+        let base = model();
+        let _ = correction_revision();
+        let _ = revision();
+        match crate::graph_corrections::overlay(&corrections_root, &base) {
+            Ok((next, conflicts)) => {
+                if *effective.peek() != next {
+                    effective.set(next);
+                }
+                if *issues.peek() != conflicts {
+                    issues.set(conflicts);
+                }
+            }
+            Err(error) => {
+                effective.set(base);
+                issues.set(Vec::new());
+                status.hint.set(Some(error));
+            }
+        }
+    });
+    let graphify_root = root.clone();
+    use_future(move || {
+        let root = graphify_root.clone();
+        async move {
+            let mut previous = None;
+            loop {
+                let graph = root.join("graphify-out").join("graph.json");
+                let stamp = std::fs::metadata(&graph)
+                    .ok()
+                    .map(|m| (m.len(), m.modified().ok()));
+                let base = effective.peek().clone();
+                let stale = graphify
+                    .peek()
+                    .values()
+                    .flatten()
+                    .any(|item| !item.is_current(&root));
+                if stale
+                    || previous.as_ref().is_none_or(|(old_stamp, old_base)| {
+                        *old_stamp != stamp || old_base != &base
+                    })
+                {
+                    previous = Some((stamp, base.clone()));
+                    let root = root.clone();
+                    let next = tokio::task::spawn_blocking(move || {
+                        crate::graphify_evidence::load(&root, &base)
+                    })
+                    .await
+                    .unwrap_or_default();
+                    graphify.set(next);
+                }
+                tokio::time::sleep(Duration::from_millis(900)).await;
+            }
+        }
+    });
+    let action_root = root.clone();
+    use_future(move || {
+        let root = action_root.clone();
+        async move {
+            let mut history = Vec::new();
+            let mut bridge = document::eval(
+                "window.addEventListener('dado-systems-view', e=>dioxus.send(e.detail));",
+            );
+            while let Ok(event) = bridge.recv::<Value>().await {
+                if event["root"] != json!(root) {
+                    continue;
+                }
+                let action = &event["viewAction"];
+                let kind = action["action"].as_str().unwrap_or_default();
+                if kind == "reload_corrections" {
+                    let next = *correction_revision.peek() + 1;
+                    correction_revision.set(next);
+                    continue;
+                }
+                if kind == "back" {
+                    if let Some((
+                        old_view,
+                        old_focus,
+                        old_selection,
+                        old_preview,
+                        old_related,
+                        old_agent_focus,
+                    )) = history.pop()
+                    {
+                        view.set(old_view);
+                        focus.set(old_focus);
+                        selected.set(old_selection);
+                        preview.set(old_preview);
+                        related.set(old_related);
+                        agent_focus.set(old_agent_focus);
+                    }
+                    continue;
+                }
+                let Some(id) = action["id"].as_str() else {
+                    continue;
+                };
+                if !effective.peek().concepts.iter().any(|c| c.id == id) {
+                    continue;
+                }
+                if history.len() >= 32 {
+                    history.remove(0);
+                }
+                history.push((
+                    view.peek().clone(),
+                    focus.peek().clone(),
+                    selected.peek().clone(),
+                    preview.peek().clone(),
+                    related.peek().clone(),
+                    agent_focus.peek().clone(),
+                ));
+                match kind {
+                    "focus" | "details" | "show_related" => {
+                        view.set("mental".into());
+                        focus.set(id.into());
+                        agent_focus.set(Some(id.into()));
+                        selected.set((kind != "focus").then(|| id.to_string()));
+                        preview.set(None);
+                        related.set((kind == "show_related").then(|| id.to_string()));
+                    }
+                    "hide_related" => related.set(None),
+                    "open_source" => {
+                        let result = serde_json::from_value(action["source"].clone())
+                            .map_err(|e| e.to_string())
+                            .and_then(|source| {
+                                open_concept_source(&root, &source, workbench, view)
+                            });
+                        if let Err(error) = result {
+                            status.hint.set(Some(error));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    });
     let worker_root = root.clone();
     use_future(move || {
         let root = worker_root.clone();
@@ -937,10 +1151,61 @@ pub fn ProjectViews(
                     return;
                 }
             }
-            let mut previous = cached_inventory(&model.peek());
+            status.phase.set("checking");
+            status.activity.set(Some("Preparing folder rules…".into()));
+            loop {
+                let settings = crate::user_settings::home()
+                    .and_then(|p| crate::user_settings::load(&p))
+                    .map(|s| s.0);
+                let initial_choice = settings
+                    .as_ref()
+                    .ok()
+                    .map(|s| (s.small_model.clone(), s.small_reasoning_effort.clone()));
+                let initialization = match settings {
+                    Ok(settings) => crate::dadoignore::initialize(&root, &settings).await,
+                    Err(error) => Err(error),
+                };
+                match initialization {
+                    Ok(()) => {
+                        problem.set(String::new());
+                        break;
+                    }
+                    Err(error) => {
+                        status.phase.set("error");
+                        status.activity.set(Some(error.clone()));
+                        problem.set(error);
+                    }
+                }
+                let attempted = *retry.peek();
+                let failed_file = std::fs::read(root.join(".dadoignore")).ok();
+                loop {
+                    tokio::time::sleep(Duration::from_secs(3)).await;
+                    let choice = crate::user_settings::home()
+                        .and_then(|p| crate::user_settings::load(&p))
+                        .ok()
+                        .map(|s| (s.0.small_model, s.0.small_reasoning_effort));
+                    if *retry.peek() != attempted
+                        || choice != initial_choice
+                        || std::fs::read(root.join(".dadoignore")).ok() != failed_file
+                    {
+                        break;
+                    }
+                }
+            }
+            let mut previous = match cached_inventory(&root, &model.peek()) {
+                Ok(previous) => previous,
+                Err(error) => {
+                    status.phase.set("error");
+                    status.activity.set(Some(error.clone()));
+                    problem.set(error);
+                    return;
+                }
+            };
             let mut first_scan = true;
             let mut was_paused = false;
             let mut scan_error = String::new();
+            let mut failed_policy = None;
+            let mut failed_retry = *retry.peek();
             let mut previous_settings = crate::user_settings::home()
                 .and_then(|p| crate::user_settings::load(&p))
                 .ok()
@@ -948,6 +1213,13 @@ pub fn ProjectViews(
             let mut retried = *retry.peek();
             let mut failed = false;
             loop {
+                if !scan_error.is_empty()
+                    && failed_retry == *retry.peek()
+                    && failed_policy == std::fs::read(root.join(".dadoignore")).ok()
+                {
+                    tokio::time::sleep(Duration::from_secs(3)).await;
+                    continue;
+                }
                 if first_scan {
                     status.phase.set("checking");
                     status.activity.set(Some("Checking for changes…".into()));
@@ -960,15 +1232,19 @@ pub fn ProjectViews(
                 {
                     Ok(scan) => scan,
                     Err(error) => {
-                        if scan_error != error {
-                            status.phase.set("error");
-                            status.activity.set(Some(error.clone()));
-                            scan_error = error;
-                        }
+                        status.phase.set("error");
+                        status.activity.set(Some(error.clone()));
+                        scan_error = error;
+                        failed_policy = std::fs::read(root.join(".dadoignore")).ok();
+                        failed_retry = *retry.peek();
                         tokio::time::sleep(Duration::from_secs(3)).await;
                         continue;
                     }
                 };
+                if !scan_error.is_empty() {
+                    status.phase.set("idle");
+                    status.activity.set(None);
+                }
                 scan_error.clear();
                 let settings = crate::user_settings::home()
                     .and_then(|p| crate::user_settings::load(&p))
@@ -1063,7 +1339,7 @@ pub fn ProjectViews(
                             )
                             .await
                             {
-                                Ok(m) => {
+                                Ok(mut m) => {
                                     let check_root = root.clone();
                                     let now =
                                         tokio::task::spawn_blocking(move || inventory(&check_root))
@@ -1074,6 +1350,8 @@ pub fn ProjectViews(
                                         problem.set(e.clone());
                                     }
                                     if now.is_ok_and(|now| now == previous) {
+                                        let _ =
+                                            crate::graph_corrections::stabilize_ids(&root, &mut m);
                                         match save(&root, &m) {
                                             Ok(()) => {
                                                 model.set(m);
@@ -1150,16 +1428,20 @@ pub fn ProjectViews(
     });
     let publish_root = root.clone();
     use_effect(move || {
-        let m = model();
+        let m = effective();
         let root = publish_root.clone();
         let _ = document::eval(&format!(
-            "window.dadoProjectModel={{root:{},model:{}}};window.dadoSidebar?.syncModel(window.dadoProjectModel);window.dadoConceptNotes?.bind({});",
+            "window.dadoProjectModel={{root:{},model:{},issues:{},evidence:{}}};window.dadoSidebar?.syncModel(window.dadoProjectModel);window.dadoConceptNotes?.bind({});",
             json!(root),
             json!(m),
+            json!(issues()),
+            json!(graphify()),
             json!(root)
         ));
     });
-    let m = model();
+    let m = effective();
+    let conflicts = issues();
+    let findings = graphify();
     let current = m
         .concepts
         .iter()
@@ -1179,15 +1461,15 @@ pub fn ProjectViews(
         vec![]
     };
     let detail = selected()
-        .or_else(|| preview())
+        .or_else(&*preview)
         .and_then(|id| m.concepts.iter().find(|c| c.id == id).cloned());
     use_effect(move || {
         if !ready() {
             return;
         }
         let _ = document::eval(&format!(
-            "window.dadoScene?.setConceptGraph({},{},{},{},{},{});window.dadoScene?.setMode({});",
-            json!(draft().map(|d| d.model).unwrap_or_else(|| model())),
+            "window.dadoScene?.setConceptGraph({},{},{},{},{},{});window.dadoScene?.setMode({});window.dadoScene?.showConceptRelations({},{});window.dadoSidebar?.focusContext({});",
+            json!(draft().map(|d| d.model).unwrap_or_else(&*effective)),
             json!(focus()),
             json!(view()),
             json!(overview()),
@@ -1203,12 +1485,19 @@ pub fn ProjectViews(
                 None
             }),
             json!(draft().map(|d| d.arrived)),
-            json!(view())
+            json!(view()),
+            json!(related()),
+            json!(graphify()),
+            json!(if view() == "mental" {
+                agent_focus()
+            } else {
+                None
+            })
         ));
     });
     rsx! {
         style {{include_str!("project_model.css")}}
-        crate::node_insight::NodeInsight {root:root.clone(),model,project_busy:busy,view,oninspect:move |active|inspecting.set(active)}
+        crate::node_insight::NodeInsight {root:root.clone(),model:effective,project_busy:busy,view,oninspect:move |active|inspecting.set(active)}
         section {class:"project-model",hidden:view()=="folders" || inspecting(),aria_label:"Concept details",
             if m.concepts.is_empty() && draft().is_none(){p{class:"canvas-message",if busy(){"Understanding project…"}else{"{problem}"}}}
             if let Some(c)=detail{
@@ -1220,7 +1509,24 @@ pub fn ProjectViews(
                     }
                     div {class:"concept-detail-content",
                     p{class:"concept-description","{c.description}"}
+                    for issue in conflicts.iter().filter(|issue|issue.concepts.contains(&c.id)) {
+                        p {role:"status", "{issue.message}"}
+                    }
                     div {class:"concept-sources",for source in &c.sources{button{r#type:"button",onclick:{let source=source.clone();let root=root.clone();move |_|{if let Ok(path)=source_path(&root,&source){if path.is_file(){workbench.shown.set(true);workbench.selected_file.set(Some(path.clone()));let _=document::eval(&format!("window.dadoWorkbench?.openFile({},{});",json!(path),json!({"start":source.start,"end":source.end})));}else{view.set("folders".into());let _=document::eval(&format!("window.dadoScene?.openFolder({});",json!(path)));}}}},"{source.path}",if let (Some(a),Some(b))=(source.start,source.end){" L{a}–{b}"}}}}
+                    if let Some(evidence)=findings.get(&c.id) {
+                        details {class:"concept-sources",
+                            summary {"Graphify findings"}
+                            for item in evidence {
+                                button {r#type:"button",onclick:{let item=item.clone();let root=root.clone();move |_|{
+                                    if !item.is_current(&root) {
+                                        status.hint.set(Some("That Graphify finding needs a refresh.".into()));
+                                    } else if let Err(error)=open_concept_source(&root,&item.source,workbench,view){status.hint.set(Some(error));}
+                                }},
+                                    "{item.related} · {item.relation} · {item.confidence}"
+                                }
+                            }
+                        }
+                    }
                     }
                 }
             }
@@ -1272,7 +1578,6 @@ mod tests {
     fn unchanged_cache_ignores_prompt_version_and_generated_files() {
         let root = tempfile::tempdir().unwrap();
         std::fs::write(root.path().join("main.rs"), "fn main() {}\n").unwrap();
-        let initial = inventory(root.path()).unwrap();
         for folder in [
             ".wrangler",
             ".cache",
@@ -1284,6 +1589,8 @@ mod tests {
             std::fs::create_dir_all(root.path().join(folder)).unwrap();
             std::fs::write(root.path().join(folder).join("generated.txt"), "changes").unwrap();
         }
+        let initial = inventory(root.path()).unwrap();
+        std::fs::write(root.path().join("dist/generated.txt"), "new build").unwrap();
         let mut model = Model {
             analysis_version: 1,
             inventory: initial.clone(),
@@ -1292,9 +1599,15 @@ mod tests {
         model
             .inventory
             .insert(".wrangler/cache.json".into(), "old".into());
-        assert_eq!(cached_inventory(&model), inventory(root.path()).unwrap());
+        assert_eq!(
+            cached_inventory(root.path(), &model).unwrap(),
+            inventory(root.path()).unwrap()
+        );
         std::fs::write(root.path().join("main.rs"), "fn main() { }\n").unwrap();
-        assert_ne!(cached_inventory(&model), inventory(root.path()).unwrap());
+        assert_ne!(
+            cached_inventory(root.path(), &model).unwrap(),
+            inventory(root.path()).unwrap()
+        );
         assert!(
             inventory(&root.path().join("missing")).is_err(),
             "An unreadable project is not an empty inventory"

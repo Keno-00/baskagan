@@ -35,6 +35,15 @@ struct Message {
     tools: Vec<Tool>,
     changes: Option<Changes>,
     approvals: Vec<Approval>,
+    graph_proposals: Vec<GraphProposal>,
+}
+#[derive(Clone, Default, Deserialize, PartialEq)]
+#[serde(default)]
+struct GraphProposal {
+    id: String,
+    status: String,
+    issue: String,
+    proposal: Value,
 }
 #[derive(Clone, Default, Deserialize, PartialEq)]
 #[serde(default)]
@@ -234,6 +243,31 @@ fn MessageView(message: Message, root: Option<PathBuf>, review: Option<Review>) 
                 }
             }
             if let Some(review)=review { ReviewPanel {review} }
+            for card in &message.graph_proposals {
+                section {class:"chat-command-approval graph-edit",key:"{card.id}",aria_label:"Proposed graph edit",
+                    if let Some(before)=card.proposal["before"].as_str(){p {"Before: {before}"}}
+                    if let Some(after)=card.proposal["after"].as_str(){p {"After: {after}"}}
+                    if let Some(sources)=card.proposal["sources"].as_array(){
+                        for source in sources {
+                            if let Some(path)=source["path"].as_str(){div {class:"chat-response-state",
+                                "{path}"
+                                if let (Some(start),Some(end))=(source["start"].as_u64(),source["end"].as_u64()){" L{start}–{end}"}
+                            }}
+                        }
+                    }
+                    if !card.issue.is_empty(){p {role:"status","{card.issue}"}}
+                    if card.status=="pending" || card.status=="applied" {
+                        UiButton {
+                            label:if card.status=="applied" {"Undo graph edit"}else{"Approve graph edit"},
+                            text:if card.status=="applied" {"Undo graph edit".to_string()}else{"Approve graph edit".to_string()},
+                            class:"chat-compact-action",
+                            onpress:{let id=message.id.clone();let card_id=card.id.clone();let applied=card.status=="applied";move |_|action(if applied {"graph-undo"}else{"graph-apply"},&id,json!(card_id))}
+                        }
+                    } else {
+                        p {role:"status",if card.status=="undone" {"Graph edit undone"}else{"Saving graph edit…"}}
+                    }
+                }
+            }
             if !message.tools.is_empty() {
                 details {class:"chat-tool-activity",
                     summary {Icon {name:"terminal"} span {"Activity"} span {class:"activity-count","{message.tools.len()}"} Icon {name:"chevron"}}

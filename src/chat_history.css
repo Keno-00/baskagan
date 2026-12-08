@@ -17,6 +17,8 @@
 .activity-tools {margin:4px 0 0;padding:4px;border-radius:12px;background:var(--ui-panel-base);color:var(--ui-panel-foreground);max-height:240px;overflow:auto;}
 .chat-tool-activity pre {margin:0 4px 4px;padding:8px;background:var(--ui-panel-content);color:var(--ui-panel-foreground);max-height:160px;font:11px/1.5 Consolas,monospace;}
 .chat-command-approval {margin:8px 0;padding:10px 12px;}
+.graph-edit {overflow-wrap:anywhere;}
+.graph-edit p {margin:0 0 var(--ui-gap);white-space:pre-wrap;}
 .command-approval-heading {display:flex;align-items:center;gap:8px;margin-bottom:8px;font-weight:500;}
 .command-approval-reason,.command-approval-scope {font-size:var(--ui-text-small);color:var(--ui-muted);}
 .command-approval-actions {display:flex;justify-content:flex-end;gap:4px;margin-top:8px;}

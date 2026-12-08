@@ -1,8 +1,16 @@
 .constellation {--concept-inspector-width:min(280px,36%)}
 /* Reserve the inspector lane across concept hovers so the scene never jumps. */
 .project-model:not([hidden]) ~ .graph {width:calc(100% - var(--concept-inspector-width))}
+.constellation:has([data-has-plans="true"]) .graph {width:calc(100% - var(--concept-inspector-width))}
 .project-model {z-index:2;position:absolute;inset:0;pointer-events:none;overflow:hidden;color:var(--ui-on-primary);font:var(--ui-text) var(--ui-font)}
 .project-model[hidden] {display:none}
+.plan-model {z-index:4;}
+.constellation:has(.plan-model:not([hidden])) .project-model:not(.plan-model) .concept-detail {visibility:hidden;}
+.plan-name {font-weight:600;margin:var(--ui-space) 0;}
+.plan-state,.plan-path {font-size:var(--ui-text-small);}
+.plan-discussion {margin-top:var(--ui-space);white-space:pre-wrap;}
+.plan-discussion summary {cursor:pointer;}
+.plan-load-error {position:absolute;right:var(--ui-space);bottom:var(--ui-space);max-width:var(--concept-inspector-width);color:var(--ui-on-primary);font:var(--ui-text-small) var(--ui-font);}
 .concept-edge {stroke:currentColor;opacity:.3;stroke-width:1.5;fill:none}
 .concept-edge.relationship {opacity:.6}
 .concept-edge.uncertain {stroke-dasharray:4 5}

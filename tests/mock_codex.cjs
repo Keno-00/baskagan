@@ -10,6 +10,28 @@ readline.createInterface({input: process.stdin}).on('line', line => {
     const message = JSON.parse(line), {id, method, params} = message;
     const reply = result => output({id,result});
     if (!method) {
+        if (id==='systems-back') {
+            if (!message.result?.success) process.exit(34);
+            output({method:'turn/completed',params:{threadId:'fixture-thread',turn:{id:'fixture-turn',status:'completed',error:null}}});
+        }
+        if (id==='systems-focus') {
+            if (!message.result?.success) process.exit(32);
+            output({id:'systems-edit',method:'item/tool/call',params:{threadId:'fixture-thread',turnId:'fixture-turn',callId:'systems-edit',tool:'sde_propose_graph_edit',arguments:{op:'relate',from:'greeting',to:'output',kind:'data',previousKind:'calls',description:'The greeting supplies display text.'}}});
+        }
+        if (id==='systems-edit') {
+            if (!message.result?.success) process.exit(33);
+            output({method:'item/completed',params:{threadId:'fixture-thread',turnId:'fixture-turn',item:{type:'agentMessage',id:'systems-reply',text:'The relationship is ready to review.'}}});
+            output({method:'turn/completed',params:{threadId:'fixture-thread',turn:{id:'fixture-turn',status:'completed',error:null}}});
+        }
+        if(id==='plan-read') {
+            if(!message.result?.success)process.exit(30);
+            const plan=JSON.parse(message.result.contentItems[0].text);
+            output({id:'plan-update',method:'item/tool/call',params:{threadId:'fixture-thread',turnId:'fixture-turn',callId:'plan-update',tool:'sde_update_plan',arguments:{expectedRevision:plan.revision,item:{id:'save',name:'Save work',goal:'Save the work; format is undecided.',path:'save.rs',open:['File format'],implementation:'empty'}}}});
+        }
+        if(id==='plan-update') {
+            if(!message.result?.success)process.exit(31);
+            output({method:'turn/completed',params:{threadId:'fixture-thread',turn:{id:'fixture-turn',status:'completed',error:null}}});
+        }
         if(id==='new-file-proposal') {
             if(message.result?.success!==true)process.exit(16);
             output({method:'turn/completed',params:{threadId:'fixture-thread',turn:{id:'fixture-turn',status:'completed',error:null}}});
@@ -52,11 +74,30 @@ readline.createInterface({input: process.stdin}).on('line', line => {
         case 'thread/resume':
             instructions=params.baseInstructions;
             fullMode=params.sandbox==='danger-full-access';
-            if (fullMode && params.dynamicTools?.length) process.exit(12);
+            if (fullMode && params.dynamicTools?.some(t=>!['sde_read_plan','sde_update_plan','sde_systems_view','sde_propose_graph_edit'].includes(t.name))) process.exit(12);
             if (params.approvalPolicy !== (fullMode?'never':'on-request')) process.exit(3);
             if (params.config['features.shell_tool'] !== fullMode || params.config['features.unified_exec'] !== fullMode) process.exit(10);
             setTimeout(()=>reply({thread:{id:'fixture-thread'},approvalPolicy:params.approvalPolicy,sandbox:{type:fullMode?'dangerFullAccess':'readOnly'},cwd:params.cwd}),25); break;
         case 'turn/start': {
+            if (params.input[0].text.includes('TEST_SYSTEMS_BACK')) {
+                reply({turn:{id:'fixture-turn'}});
+                output({id:'systems-back',method:'item/tool/call',params:{threadId:'fixture-thread',turnId:'fixture-turn',callId:'systems-back',tool:'sde_systems_view',arguments:{action:'back'}}});
+                break;
+            }
+            if (params.input[0].text.includes('TEST_SYSTEMS_EDIT')) {
+                reply({turn:{id:'fixture-turn'}});
+                output({id:'systems-focus',method:'item/tool/call',params:{threadId:'fixture-thread',turnId:'fixture-turn',callId:'systems-focus',tool:'sde_systems_view',arguments:{action:'show_related',concept:'Greeting'}}});
+                break;
+            }
+            if(params.input[0].text.includes('Classify project folders before full analysis')){
+                if(!params.outputSchema?.properties?.rules)process.exit(27);
+                reply({turn:{id:'fixture-turn'}});
+                const policy=JSON.stringify({version:1,rules:[{path:'bulk',level:'summary',reason:'Dataset'}]});
+                output({method:'item/completed',params:{threadId:'fixture-thread',turnId:'fixture-turn',item:{type:'agentMessage',id:'ignore-answer',text:policy}}});
+                output({method:'turn/completed',params:{threadId:'fixture-thread',turn:{id:'fixture-turn',status:'completed',error:null}}});
+                break;
+            }
+
             if(params.input[0].text.includes('Explain one held node')){
                 reply({turn:{id:'fixture-turn'}});
                 const prompt=params.input[0].text;
@@ -91,6 +132,10 @@ readline.createInterface({input: process.stdin}).on('line', line => {
             output({id:approvalId,method:'item/commandExecution/requestApproval',params:{threadId:'fixture-thread',turnId:'fixture-turn',command:'SHOULD NEVER RUN'}});
             output({method:'item/agentMessage/delta',params:{threadId:'fixture-thread',turnId:'retired-turn',itemId:'stale-before-bind',delta:'MUST NOT DISPLAY'}});
             reply({turn:{id:'fixture-turn'}});
+            if(params.input[0].text.includes('TEST_DELIBERATION_PLAN')) {
+                if(!instructions.includes('Full access removes UI tool-approval steps') || !instructions.includes('Silence'))process.exit(32);
+                output({id:'plan-read',method:'item/tool/call',params:{threadId:'fixture-thread',turnId:'fixture-turn',callId:'plan-read',tool:'sde_read_plan',arguments:{}}});break;
+            }
             if(params.input[0].text.includes('TEST_CHILD_STOP')) {
                 childStop=true;
                 output({method:'turn/started',params:{threadId:'owned-child',turn:{id:'child-turn'}}});

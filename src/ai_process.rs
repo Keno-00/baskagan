@@ -116,6 +116,12 @@ mod tests {
         os::windows::io::AsRawHandle,
         process::{Command, Stdio},
     };
+    fn quiet_node() -> Command {
+        use std::os::windows::process::CommandExt;
+        let mut command = Command::new("node");
+        command.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
+        command
+    }
     struct Cleanup(std::process::Child);
     impl Drop for Cleanup {
         fn drop(&mut self) {
@@ -126,7 +132,7 @@ mod tests {
     #[test]
     fn suspended_start_owns_immediate_descendants_before_any_runtime_code_runs() {
         let mut command = Command::new("node");
-        command.args(["-e", "const c=require('node:child_process').spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'ignore'});console.log(c.pid);setInterval(()=>{},1000);"]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+        command.args(["-e", "const c=require('node:child_process').spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'ignore',windowsHide:true});console.log(c.pid);setInterval(()=>{},1000);"]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
         let (child, job) = Job::spawn(&mut command).unwrap();
         let mut child = Cleanup(child);
         let mut line = String::new();
@@ -160,7 +166,7 @@ mod tests {
     #[test]
     fn termination_stops_owned_descendants_and_leaves_unrelated_process_alive() {
         let unrelated = Cleanup(
-            Command::new("node")
+            quiet_node()
                 .args(["-e", "setInterval(()=>{},1000)"])
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
@@ -168,7 +174,7 @@ mod tests {
                 .spawn()
                 .unwrap(),
         );
-        let mut child=Cleanup(Command::new("node").args(["-e", "process.stdin.once('data',()=>{const c=require('node:child_process').spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'ignore'});console.log(c.pid);});setInterval(()=>{},1000);"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap());
+        let mut child=Cleanup(quiet_node().args(["-e", "process.stdin.once('data',()=>{const c=require('node:child_process').spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'ignore',windowsHide:true});console.log(c.pid);});setInterval(()=>{},1000);"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap());
         let job = Job::attach(&child.0).unwrap();
         child
             .0

@@ -28,6 +28,7 @@ const docsScene = {
     await page.setContent(`<html><head><style>${fs.readFileSync('src/style.css', 'utf8')}</style></head><body><div id="main"><main><section class="constellation"><svg id="folder-scene" class="graph" viewBox="-600 -300 1200 650" tabindex="0"><g id="scene-edges"></g><g id="scene-nodes"></g></svg></section></main></div></body></html>`);
     await page.evaluate(() => { window.messages = []; window.dioxus = { send: message => messages.push(message) }; });
     await page.addScriptTag({ path: 'src/scene_math.js' });
+    await page.addScriptTag({ path: 'src/plan_graph.js' });
     await page.addScriptTag({ path: 'src/scene.js' });
     await page.evaluate(graph => dadoScene.setGraph(graph), rootScene);
     await page.waitForTimeout(60);

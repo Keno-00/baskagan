@@ -11,6 +11,14 @@ const FILE_LIMIT: usize = 128 * 1024;
 pub struct Context {
     root: PathBuf,
     buffers: HashMap<PathBuf, String>,
+    policy: crate::dadoignore::Policy,
+}
+pub(crate) fn protected(name: &str) -> bool {
+    excluded(name)
+        && !matches!(
+            name.to_ascii_lowercase().as_str(),
+            "node_modules" | "target"
+        )
 }
 pub(crate) fn excluded(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
@@ -81,7 +89,9 @@ impl Context {
         if !root.is_dir() {
             return Err("Project is not a directory.".into());
         }
+        let policy = crate::dadoignore::Policy::load(&root)?;
         let mut context = Self {
+            policy,
             root,
             buffers: HashMap::new(),
         };
@@ -95,7 +105,7 @@ impl Context {
             };
             if relative
                 .components()
-                .any(|c| matches!(c,Component::Normal(n) if n.to_str().is_some_and(excluded)))
+                .any(|c| matches!(c,Component::Normal(n) if n.to_str().is_some_and(protected)))
             {
                 continue;
             }
@@ -115,7 +125,7 @@ impl Context {
         Ok(context)
     }
     pub(crate) fn resolve(&self, relative: &str) -> Result<PathBuf, String> {
-        let candidate = self.target(relative)?;
+        let candidate = self.target_inner(relative, true)?;
         if self.buffers.contains_key(&candidate)
             || self
                 .buffers
@@ -133,13 +143,21 @@ impl Context {
     /// Validate each existing ancestor while allowing an absent final path.
     /// Absence is meaningful in a creation/deletion review; a failed read is not.
     pub(crate) fn target(&self, relative: &str) -> Result<PathBuf, String> {
+        self.target_inner(relative, false)
+    }
+    fn target_inner(&self, relative: &str, inspect_generated: bool) -> Result<PathBuf, String> {
         let mut candidate = self.root.clone();
         for component in Path::new(relative).components() {
             match component {
                 Component::CurDir => {}
                 Component::Normal(name) => {
                     let name = name.to_str().ok_or("Invalid path.")?;
-                    if excluded(name) || name.contains(':') {
+                    if (if inspect_generated {
+                        protected(name)
+                    } else {
+                        excluded(name)
+                    }) || name.contains(':')
+                    {
                         return Err("Private or generated path is excluded.".into());
                     }
                     #[cfg(windows)]
@@ -178,6 +196,11 @@ impl Context {
                 }
                 _ => return Err("Use a path relative to the project without traversal.".into()),
             }
+        }
+        if self.policy.level(&self.root, &candidate) == crate::dadoignore::Level::Ignore
+            && !self.policy.included_below(&self.root, &candidate)
+        {
+            return Err("Path is marked ignore in .dadoignore.".into());
         }
         Ok(candidate)
     }
@@ -288,6 +311,14 @@ impl Context {
                 skipped += 1;
                 continue;
             };
+            if candidate != path
+                && self.policy.level(&self.root, &candidate) != crate::dadoignore::Level::Include
+                && self.policy.level(&self.root, path) != crate::dadoignore::Level::Summary
+                && !self.policy.included_below(&self.root, &candidate)
+            {
+                skipped += 1;
+                continue;
+            }
             if candidate.is_dir() {
                 let mut children = Vec::new();
                 for entry in std::fs::read_dir(&candidate)
@@ -308,7 +339,12 @@ impl Context {
                         .file_name()
                         .and_then(|n| n.to_str())
                         .unwrap_or_default();
-                    if excluded(name) || link(&child) {
+                    if protected(name)
+                        || link(&child)
+                        || (self.policy.level(&self.root, &child)
+                            == crate::dadoignore::Level::Ignore
+                            && !self.policy.included_below(&self.root, &child))
+                    {
                         continue;
                     }
                     if pending.len() >= 2000 {
@@ -386,10 +422,14 @@ impl Context {
                     }
                     let entry = entry.map_err(|e| e.to_string())?;
                     let name = entry.file_name().to_string_lossy().into_owned();
-                    if excluded(&name) || link(&entry.path()) {
+                    if protected(&name)
+                        || link(&entry.path())
+                        || self.policy.level(&self.root, &entry.path())
+                            == crate::dadoignore::Level::Ignore
+                    {
                         continue;
                     }
-                    entries.push(json!({"name":name,"kind":if entry.file_type().map_err(|e|e.to_string())?.is_dir(){"folder"}else{"file"}}));
+                    entries.push(json!({"name":name,"analysis":self.policy.level(&self.root, &entry.path()),"kind":if entry.file_type().map_err(|e|e.to_string())?.is_dir(){"folder"}else{"file"}}));
                 }
                 for file in self.buffers.keys().filter(|file| !file.exists()) {
                     if let Ok(relative) = file.strip_prefix(&path) {
@@ -413,7 +453,7 @@ impl Context {
 }
 pub fn tools() -> Value {
     json!([
-        {"type":"function","name":"sde_list_directory","description":"List an immediate project directory. Private/generated files and links are excluded. Folder references do not preload file contents.","inputSchema":{"type":"object","properties":{"path":{"type":"string"}},"required":["path"],"additionalProperties":false}},
+        {"type":"function","name":"sde_list_directory","description":"List an immediate project directory. Private files, ignored paths and links are excluded. Summary folders carry their analysis level and can be inspected on demand. Folder references do not preload file contents.","inputSchema":{"type":"object","properties":{"path":{"type":"string"}},"required":["path"],"additionalProperties":false}},
         {"type":"function","name":"sde_read_file","description":"Read bounded project text by line. Uses the editor snapshot captured for this turn when available. Returns source and content revision.","inputSchema":{"type":"object","properties":{"path":{"type":"string"},"startLine":{"type":"integer","minimum":1},"lineCount":{"type":"integer","minimum":1,"maximum":400}},"required":["path"],"additionalProperties":false}},
         {"type":"function","name":"sde_search_text","description":"Search literal, case-sensitive text inside a project file or directory. Uses captured editor buffers. Excludes private/generated paths and links. Bounded to 500 files, 4 MB and 100 results; truncated means results are incomplete.","inputSchema":{"type":"object","properties":{"path":{"type":"string"},"query":{"type":"string","minLength":1,"maxLength":1024},"maxResults":{"type":"integer","minimum":1,"maximum":100}},"required":["path","query"],"additionalProperties":false}},
         {"type":"function","name":"sde_propose_file","description":"Propose UTF-8 file content in an isolated copy, never the live project. For existing files read first and pass the exact content revision. On Windows, use expectedRevision=absent to propose a new file, including new parent folders; the host rejects existing paths. Preserves BOM/line endings. Returns a pending review, not an applied or tested change. After the first proposal, reads use the isolated snapshot.","inputSchema":{"type":"object","properties":{"path":{"type":"string"},"expectedRevision":{"type":"string"},"text":{"type":"string"}},"required":["path","expectedRevision","text"],"additionalProperties":false}}

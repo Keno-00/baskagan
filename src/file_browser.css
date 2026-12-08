@@ -1,0 +1,18 @@
+.constellation[data-has-file-groups="true"] .graph {width:calc(100% - var(--concept-inspector-width))}
+.file-browser {z-index:5}
+.file-browser-detail {gap:var(--ui-gap)}
+.file-browser-header {display:flex;align-items:center;gap:var(--ui-gap);flex-shrink:0}
+.file-browser-name {min-width:0;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600}
+.file-browser-header .ui-icon-button,.file-browser-pages .ui-icon-button {width:var(--ui-control-small);height:var(--ui-control-small);flex-shrink:0}
+.file-browser-header svg,.file-browser-pages svg {width:var(--ui-icon-small);height:var(--ui-icon-small)}
+.file-browser-search {box-sizing:border-box;width:100%;min-width:0;flex-shrink:0;height:var(--ui-control);border:0;border-radius:var(--ui-radius);padding:0 var(--ui-space);background:var(--ui-panel-control);color:var(--ui-panel-foreground);font:inherit}
+.file-browser-search::placeholder {color:var(--ui-muted)}
+.file-browser-list {flex:1;min-height:0;overflow:auto;scrollbar-width:thin;scrollbar-color:var(--ui-panel-hover) transparent}
+.file-browser-row {display:flex;align-items:center;gap:var(--ui-space);width:100%;min-height:var(--ui-control);padding:var(--ui-gap) var(--ui-space);border:0;border-radius:var(--ui-radius);background:transparent;color:inherit;font:inherit;text-align:left;cursor:pointer}
+.file-browser-row:hover {background:var(--ui-panel-hover)}
+.file-browser-row svg {width:var(--ui-icon-small);height:var(--ui-icon-small);flex-shrink:0;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+.file-browser-row span {overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.file-browser-search:focus-visible,.file-browser-row:focus-visible {outline:2px solid var(--ui-accent);outline-offset:-2px}
+.file-browser-pages {display:flex;align-items:center;gap:var(--ui-gap);flex-shrink:0;min-height:var(--ui-control-small);font-size:var(--ui-text-small)}
+.file-browser-pages span {flex:1;min-width:0}
+.file-browser-empty {margin:var(--ui-space);font-size:var(--ui-text-small);overflow-wrap:anywhere}
